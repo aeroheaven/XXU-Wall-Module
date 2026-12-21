@@ -8,6 +8,7 @@ import me.yourschool.wall.util.Log
 import java.lang.reflect.InvocationHandler
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Receives QQ PRIVATE messages (someone DMs the wall account) and enqueues them as
@@ -16,17 +17,19 @@ import java.lang.reflect.Proxy
  * === Symbols VERIFIED against QQ NT 9.3.95 (jadx + dex string analysis) ===
  *   com.tencent.qqnt.kernel.api.IKernelService             getMsgService()
  *   com.tencent.qqnt.kernel.nativeinterface.IKernelMsgService   addMsgListener(IKernelMsgListener)
- *                                                            removeMsgListener(...)
  *   com.tencent.qqnt.kernel.nativeinterface.IKernelMsgListener
- *   com.tencent.qqnt.kernel.nativeinterface.Message        getSenderUin/getPeerUin/getElements/getChatType
- *   com.tencent.qqnt.kernel.nativeinterface.MsgElement      getElementType/getTextElement/getPicElement
+ *       -> onRecvMsg(ArrayList<Message>)   // real incoming-message callback (9.3.95)
+ *       -> onContactUnreadCntUpdate / onNtMsgSyncStart / onNtMsgSyncEnd / onMsgBoxChanged / onLineDev
+ *   Message: getChatType():int  getSenderUin():long  getSenderUid():String  getElements():List
  *
  * Service acquisition (verified call-sites in 9.3.95):
- *   MobileQQ.sMobileQQ / getMobileQQ() → .getRuntimeService(IKernelService.class, "") → .getMsgService()
+ *   MobileQQ.getRuntime()/peekAppRuntime()
+ *     .getRuntimeService(IKernelService.class, "")  .getMsgService()
  *
- * The listener callback names are NOT hard-coded: we enumerate IKernelMsgListener's
- * methods at runtime and dispatch ANY callback that carries a List of Message-like
- * objects. This survives obfuscation and version drift.
+ * Callback dispatch is name-agnostic: ANY listener method whose argument is a List
+ * of message-like objects is processed, so it survives obfuscation/version drift.
+ * Every step is recorded in [IntakeDiag] and surfaced in the Inbox UI header so a
+ * silent "no reaction" is self-explanatory.
  */
 class MsgIntake(app: Application) : BaseFunction(app) {
 
@@ -44,34 +47,56 @@ class MsgIntake(app: Application) : BaseFunction(app) {
 
     override fun init() {
         if (!WallConfig.intakeEnabled) {
+            IntakeDiag.lastDrop = "intake_enabled=false（设置里已关闭）"
             throw RuntimeException("投稿接收已在设置中关闭 (intake_enabled=false)")
         }
         val cl = app.classLoader
         selfUin = resolveSelfUin(cl)
+        IntakeDiag.selfUin = selfUin
 
         msgService = acquireMsgService(cl)
-            ?: throw RuntimeException("IMsgService unavailable - confirm KernelService entry on device (jadx)")
+            ?: run {
+                IntakeDiag.lastDrop = "拿不到 IKernelMsgService（getMsgService 链失败）"
+                throw RuntimeException("IMsgService unavailable - confirm KernelService entry on device (jadx)")
+            }
+        IntakeDiag.serviceClass = msgService!!.javaClass.name
 
         val listenerClass = runCatching {
             Class.forName("com.tencent.qqnt.kernel.nativeinterface.IKernelMsgListener", true, cl)
-        }.getOrNull() ?: throw RuntimeException("IKernelMsgListener not found - version drift")
+        }.getOrNull() ?: run {
+            IntakeDiag.lastDrop = "IKernelMsgListener 类找不到（版本漂移）"
+            throw RuntimeException("IKernelMsgListener not found - version drift")
+        }
 
-        // Runtime introspection: dump the listener surface so we can log odd builds.
         val surface = listenerClass.methods.joinToString(", ") { m ->
             m.name + "(" + m.parameterTypes.joinToString(",") { it.simpleName } + ")"
         }
         Log.i("[$name] IKernelMsgListener surface: $surface")
+        IntakeDiag.surface = surface
 
-        // Listen method: NT 9.3.95 uses addMsgListener; some builds addKernelMsgListener.
         val addMethod = msgService!!.javaClass.methods.firstOrNull {
             (it.name == "addMsgListener" || it.name == "addKernelMsgListener") && it.parameterCount == 1
-        } ?: throw RuntimeException("addMsgListener() not found on MsgService")
+        } ?: run {
+            IntakeDiag.lastDrop = "MsgService 上没有 addMsgListener/addKernelMsgListener"
+            throw RuntimeException("addMsgListener() not found on MsgService")
+        }
 
         listenerProxy = Proxy.newProxyInstance(listenerClass.classLoader, arrayOf(listenerClass), Handler())
         addMethod.invoke(msgService, listenerProxy)
         MsgIntakeHolder.msgService = msgService
+        IntakeDiag.registered = true
+        IntakeDiag.lastDrop = ""
 
         Log.i("[$name] registered ${addMethod.name}; selfUin=$selfUin intake enabled")
+        pushDiag()
+    }
+
+    private var lastDiagPush = 0L
+    private fun pushDiag() {
+        val now = System.currentTimeMillis()
+        if (now - lastDiagPush < 400) return  // throttle IPC
+        lastDiagPush = now
+        runCatching { InboxClient.pushDiag(app, IntakeDiag.summary()) }
     }
 
     // ── service acquisition (verified 9.3.95 call-sites) ──
@@ -104,7 +129,7 @@ class MsgIntake(app: Application) : BaseFunction(app) {
             if (ms != null) return ms
         }
 
-        // C) global kernel singleton fallback (older builds): QRoute.api(IMsgService-like)
+        // C) global kernel singleton fallback (older builds)
         runCatching {
             val api = Class.forName("com.tencent.mobileqq.qroute.QRoute", true, cl)
                 .getMethod("api", Class::class.java)
@@ -170,8 +195,14 @@ class MsgIntake(app: Application) : BaseFunction(app) {
                 method.name == "hashCode" -> return System.identityHashCode(proxy)
                 method.name == "equals" -> return proxy === (args?.getOrNull(0))
                 else -> {
-                    val list = args?.firstOrNull { it is List<*> } as? List<*> ?: return null
+                    IntakeDiag.callbacks.incrementAndGet()
+                    IntakeDiag.lastMethod = method.name
+                    IntakeDiag.lastAt = System.currentTimeMillis()
+                    val list = args?.firstOrNull { it is List<*> } as? List<*>
+                        ?: run { pushDiag(); return null }
+                    IntakeDiag.lastListSize = list.size
                     for (m in list) parseAndEnqueue(m)
+                    pushDiag()
                 }
             }
             return null
@@ -186,20 +217,32 @@ class MsgIntake(app: Application) : BaseFunction(app) {
                 mc.getMethod(name).invoke(msgObj)
             }.getOrNull()
 
-            val chatType = (get("getChatType") as? Int) ?: 0
-            if (chatType != CHAT_TYPE_C2C) return  // private only
+            val chatType = asInt(get("getChatType")) ?: 0
+            IntakeDiag.lastChatType = chatType
+            if (chatType != CHAT_TYPE_C2C) {
+                IntakeDiag.lastDrop = "非私聊 chatType=$chatType（只收 C2C=1）"
+                return
+            }
 
-            val senderUin = (get("getSenderUin") as? Long) ?: 0L
-            if (selfUin != 0L && senderUin == selfUin) return  // ignore our own sends
+            val senderUin = asLong(get("getSenderUin")) ?: 0L
+            IntakeDiag.lastSender = senderUin.toString()
+            if (selfUin != 0L && senderUin == selfUin) {
+                IntakeDiag.lastDrop = "是自己发的（self=$selfUin），忽略"
+                return
+            }
 
             if (!WallConfig.intakeAllowStranger) {
-                if (!isFriend(senderUin)) {
+                if (isFriend(senderUin, get("getSenderUid") as? String).not()) {
+                    IntakeDiag.lastDrop = "非好友且未开『允许陌生人』 sender=$senderUin"
                     Log.d("[$name] ignored non-friend $senderUin (allowStranger=false)")
                     return
                 }
             }
 
-            val elements = get("getElements") as? List<*> ?: return
+            val elements = get("getElements") as? List<*> ?: run {
+                IntakeDiag.lastDrop = "getElements() 不是 List（字段形状变了）"
+                return
+            }
             val sb = StringBuilder()
             val pics = ArrayList<String>()
             for (el in elements) {
@@ -228,9 +271,15 @@ class MsgIntake(app: Application) : BaseFunction(app) {
 
             if (WallConfig.intakeKeyword.isNotBlank() &&
                 !content.startsWith(WallConfig.intakeKeyword, ignoreCase = true) &&
-                pics.isEmpty()) return
+                pics.isEmpty()) {
+                IntakeDiag.lastDrop = "缺少关键词前缀『${WallConfig.intakeKeyword}』"
+                return
+            }
 
-            if (content.isEmpty() && pics.isEmpty()) return
+            if (content.isEmpty() && pics.isEmpty()) {
+                IntakeDiag.lastDrop = "空内容且无图"
+                return
+            }
 
             val id = "${senderUin}_${System.currentTimeMillis()}"
             val sub = Submission(
@@ -243,21 +292,60 @@ class MsgIntake(app: Application) : BaseFunction(app) {
                 submittedAtMs = System.currentTimeMillis()
             )
             if (InboxClient.enqueue(app, sub)) {
+                IntakeDiag.enqueued.incrementAndGet()
+                IntakeDiag.lastDrop = ""
                 replyText(senderUin, "已收到投稿（${sub.category}），我们会尽快处理。")
+            } else {
+                IntakeDiag.lastDrop = "InboxClient.enqueue 失败（provider 不通？）"
             }
-        }.onFailure { Log.w("[$name] parse failed: ${it.javaClass.simpleName} ${it.message}") }
+        }.onFailure {
+            IntakeDiag.lastDrop = "解析异常 ${it.javaClass.simpleName}: ${it.message}"
+            Log.w("[$name] parse failed: ${it.javaClass.simpleName} ${it.message}")
+        }
     }
 
-    private fun isFriend(uin: Long): Boolean {
+    // ── type-agnostic coercion (getSenderUin may be long/int/String across builds) ──
+    private fun asLong(v: Any?): Long? = when (v) {
+        is Long -> v
+        is Int -> v.toLong()
+        is Number -> v.toLong()
+        is String -> v.toLongOrNull()
+        else -> null
+    }
+    private fun asInt(v: Any?): Int? = when (v) {
+        is Int -> v
+        is Long -> v.toInt()
+        is Number -> v.toInt()
+        is String -> v.toIntOrNull()
+        else -> null
+    }
+
+    /**
+     * OPTIMISTIC friend check: only return false when we are CERTAIN it is a stranger.
+     * If the buddy API shape can't be resolved on this build we ALLOW the message —
+     * silently dropping every submission (the old behaviour) is far worse than letting
+     * a stranger through when the gate is off.
+     */
+    private fun isFriend(uin: Long, uid: String?): Boolean {
         return runCatching {
             val cl = app.classLoader
-            val api = Class.forName("com.tencent.mobileqq.qroute.QRoute", true, cl).getMethod("api", Class::class.java)
-            val buddySvc = Class.forName("com.tencent.qqnt.kernel.api.IBuddyService", true, cl)
-            val svc = api.invoke(null, buddySvc) ?: return false
-            val m = svc.javaClass.methods.firstOrNull { it.name == "getBuddyInfo" || it.name == "isBuddyExist" } ?: return false
-            val r = if (m.parameterCount == 1) m.invoke(svc, uin) else m.invoke(svc)
-            r != null && r.toString() != "false" && !r.toString().contains("size=0")
-        }.getOrDefault(false)
+            val api = Class.forName("com.tencent.mobileqq.qroute.QRoute", true, cl)
+                .getMethod("api", Class::class.java)
+            val buddyCls = Class.forName("com.tencent.qqnt.kernel.api.IBuddyService", true, cl)
+            val svc = api.invoke(null, buddyCls) ?: return true
+            // isBuddyExist(List<String> uids) is the NT-kernel shape; needs the uid string.
+            val m = svc.javaClass.methods.firstOrNull {
+                it.name == "isBuddyExist" && it.parameterCount == 1 && it.parameterTypes[0] == List::class.java
+            } ?: return true // unknown shape -> optimistic allow
+            val probe = uid?.let { listOf(it) } ?: return true
+            val r = m.invoke(svc, probe)
+            when (r) {
+                is Boolean -> r
+                is List<*> -> r.firstOrNull() as? Boolean ?: true
+                null -> true
+                else -> true
+            }
+        }.getOrDefault(true) // any failure -> optimistic allow
     }
 
     private fun replyText(uin: Long, text: String) { CommandChannel.sendPrivate(app, uin, text) }
@@ -271,4 +359,33 @@ class MsgIntake(app: Application) : BaseFunction(app) {
     }
 
     init { startInit() }
+}
+
+/**
+ * Live intake diagnostics, written from the QQ process and read by the Inbox UI
+ * (same-process when opened from QQ; otherwise shows last-known values). This turns
+ * a silent "没反应" into a concrete reason on screen.
+ */
+object IntakeDiag {
+    @Volatile var registered: Boolean = false
+    @Volatile var serviceClass: String = ""
+    @Volatile var surface: String = ""
+    @Volatile var selfUin: Long = 0L
+    @Volatile var lastMethod: String = ""
+    @Volatile var lastChatType: Int = -1
+    @Volatile var lastSender: String = ""
+    @Volatile var lastListSize: Int = -1
+    @Volatile var lastAt: Long = 0L
+    @Volatile var lastDrop: String = ""
+    val callbacks = AtomicInteger(0)
+    val enqueued = AtomicInteger(0)
+
+    fun summary(): String = buildString {
+        appendLine("监听注册: " + if (registered) "✓" else "✗")
+        if (serviceClass.isNotEmpty()) appendLine("MsgService: $serviceClass")
+        appendLine("selfUin: $selfUin")
+        appendLine("收到回调: ${callbacks.get()} 次 / 入队: ${enqueued.get()} 条")
+        if (lastMethod.isNotEmpty()) appendLine("最后回调: $lastMethod (list=$lastListSize, chatType=$lastChatType, sender=$lastSender)")
+        if (lastDrop.isNotEmpty()) appendLine("最后丢弃原因: $lastDrop")
+    }
 }

@@ -43,6 +43,21 @@ class InboxActivity : AppCompatActivity() {
         }
     }
 
+    private lateinit var adapter: SubAdapter
+    private lateinit var diag: TextView
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        try {
+            WallConfig.init(this)
+            Inbox.init(this)
+            buildAndSetContent()
+            setTitle("收件箱")
+        } catch (e: Throwable) {
+            me.yourschool.wall.util.CrashReporter.showFallback(this, e)
+        }
+    }
+
     private fun buildAndSetContent() {
         adapter = SubAdapter()
         rv = RecyclerView(this).apply {
@@ -53,9 +68,22 @@ class InboxActivity : AppCompatActivity() {
             text = "暂无投稿。\n让投稿人给本 QQ 号发私聊即可进入收件箱。"
             gravity = Gravity.CENTER; setTextColor(Color.GRAY); visibility = View.GONE
         }
-        val root = FrameLayout(this).apply {
+        diag = TextView(this).apply {
+            setTextColor(Color.parseColor("#B26A00"))
+            textSize = 12f
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            setBackgroundColor(Color.parseColor("#FFF4E5"))
+            text = "投稿诊断：读取中…"
+        }
+        val listArea = FrameLayout(this).apply {
             addView(rv, ViewGroup.LayoutParams(-1, -1))
             addView(empty, ViewGroup.LayoutParams(-1, -1))
+            layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
+        }
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(diag)
+            addView(listArea)
         }
         setContentView(root)
     }
@@ -68,6 +96,12 @@ class InboxActivity : AppCompatActivity() {
     private fun reload() {
         items.clear(); items.addAll(Inbox.all().sortedByDescending { it.submittedAtMs })
         empty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
+        runCatching {
+            val d = InboxClient.readDiag(this)
+            diag.text = if (d.isBlank())
+                "投稿诊断：QQ 进程尚未上报（模块没注入成功？或还没收到任何私聊）"
+            else "投稿诊断\n$d"
+        }
         adapter.notifyDataSetChanged()
     }
 

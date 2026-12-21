@@ -67,6 +67,16 @@ object InboxClient {
             ?.getStringArrayList("ids") ?: arrayListOf()
     }.getOrDefault(arrayListOf())
 
+    /** QQ process pushes live intake diagnostics to the module UI. */
+    fun pushDiag(context: Context, text: String) {
+        runCatching { context.contentResolver.call(URI, "set_diag", text, null) }
+    }
+
+    /** Module UI reads the last-known intake diagnostics. */
+    fun readDiag(context: Context): String = runCatching {
+        context.contentResolver.call(URI, "get_diag", null, null)?.getString("diag") ?: ""
+    }.getOrDefault("")
+
     private fun parse(json: String?): List<Submission> {
         if (json.isNullOrBlank()) return emptyList()
         return runCatching {

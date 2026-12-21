@@ -77,6 +77,8 @@ class InboxProvider : ContentProvider() {
                 val list = ArrayList(publishQueue); publishQueue.clear()
                 out.putStringArrayList("ids", list)
             }
+            "set_diag" -> { diagText = arg ?: ""; out.putBoolean("ok", true) }
+            "get_diag" -> out.putString("diag", diagText ?: "")
             else -> out.putBoolean("ok", false)
         }
         return out
@@ -84,6 +86,9 @@ class InboxProvider : ContentProvider() {
 
     // UI -> QQ process manual publish commands
     private val publishQueue = java.util.concurrent.ConcurrentLinkedQueue<String>()
+
+    // QQ process -> UI live intake diagnostics (pushed via call("set_diag", text))
+    @Volatile var diagText: String? = null
 
     private fun serialize(list: List<Submission>): String {
         val arr = org.json.JSONArray()
