@@ -273,4 +273,6 @@ class CookieManager(app: Application) : BaseFunction(app) {
         }
         return null
     }
+
+    init { startInit() }
 }

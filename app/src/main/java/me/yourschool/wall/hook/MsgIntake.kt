@@ -13,18 +13,20 @@ import java.lang.reflect.Proxy
  * Receives QQ PRIVATE messages (someone DMs the wall account) and enqueues them as
  * submissions — the in-app replacement for an external HTTP source.
  *
- * === Symbols VERIFIED against QQ NT 9.3.95 (static jadx analysis) ===
- *   com.tencent.qqnt.kernel.nativeinterface.IKernelMsgListener   (listener iface)
- *   ...nativeinterface.IMsgService / api.IMsgService             addKernelListener(...)
- *   ...nativeinterface.Message   getSenderUin / getPeerUin / getElements / getChatType
- *   ...nativeinterface.MsgElement getElementType/getTextElement/getPicElement
- *   ...nativeinterface.TextElement getText()
- *   ...nativeinterface.PicElement getFilePath()/getPicUrl()
+ * === Symbols VERIFIED against QQ NT 9.3.95 (jadx + dex string analysis) ===
+ *   com.tencent.qqnt.kernel.api.IKernelService             getMsgService()
+ *   com.tencent.qqnt.kernel.nativeinterface.IKernelMsgService   addMsgListener(IKernelMsgListener)
+ *                                                            removeMsgListener(...)
+ *   com.tencent.qqnt.kernel.nativeinterface.IKernelMsgListener
+ *   com.tencent.qqnt.kernel.nativeinterface.Message        getSenderUin/getPeerUin/getElements/getChatType
+ *   com.tencent.qqnt.kernel.nativeinterface.MsgElement      getElementType/getTextElement/getPicElement
  *
- * Service acquisition differs across NT builds; we try several accessors and, if none
- * work, set isInit=false and log guidance to re-locate via jadx — never crash QQ.
- * ⚠ The exact KernelService entry still needs on-device confirmation (search jadx:
- *   "getKernelService", "KernelServiceImpl", class "com.tencent.qqnt.kernel.api.impl.*").
+ * Service acquisition (verified call-sites in 9.3.95):
+ *   MobileQQ.sMobileQQ / getMobileQQ() → .getRuntimeService(IKernelService.class, "") → .getMsgService()
+ *
+ * The listener callback names are NOT hard-coded: we enumerate IKernelMsgListener's
+ * methods at runtime and dispatch ANY callback that carries a List of Message-like
+ * objects. This survives obfuscation and version drift.
  */
 class MsgIntake(app: Application) : BaseFunction(app) {
 
@@ -36,7 +38,6 @@ class MsgIntake(app: Application) : BaseFunction(app) {
 
     companion object {
         private const val CHAT_TYPE_C2C = 1        // 1 = C2C (private) in NT kernel
-        // self-reply keywords
         private val CMD_DONE = setOf("发布", "发", "publish", "go")
         private val CMD_CANCEL = setOf("取消", "cancel", "重写")
     }
@@ -51,100 +52,125 @@ class MsgIntake(app: Application) : BaseFunction(app) {
         msgService = acquireMsgService(cl)
             ?: throw RuntimeException("IMsgService unavailable - confirm KernelService entry on device (jadx)")
 
-        // Discover the listener interface + register a dynamic Proxy.
         val listenerClass = runCatching {
             Class.forName("com.tencent.qqnt.kernel.nativeinterface.IKernelMsgListener", true, cl)
         }.getOrNull() ?: throw RuntimeException("IKernelMsgListener not found - version drift")
 
+        // Runtime introspection: dump the listener surface so we can log odd builds.
+        val surface = listenerClass.methods.joinToString(", ") { m ->
+            m.name + "(" + m.parameterTypes.joinToString(",") { it.simpleName } + ")"
+        }
+        Log.i("[$name] IKernelMsgListener surface: $surface")
+
+        // Listen method: NT 9.3.95 uses addMsgListener; some builds addKernelMsgListener.
         val addMethod = msgService!!.javaClass.methods.firstOrNull {
-            it.name == "addKernelListener" && it.parameterCount == 1
-        } ?: throw RuntimeException("addKernelListener() not found on MsgService")
+            (it.name == "addMsgListener" || it.name == "addKernelMsgListener") && it.parameterCount == 1
+        } ?: throw RuntimeException("addMsgListener() not found on MsgService")
 
         listenerProxy = Proxy.newProxyInstance(listenerClass.classLoader, arrayOf(listenerClass), Handler())
         addMethod.invoke(msgService, listenerProxy)
         MsgIntakeHolder.msgService = msgService
 
-        Log.i("[$name] registered IKernelMsgListener; selfUin=$selfUin intake enabled")
+        Log.i("[$name] registered ${addMethod.name}; selfUin=$selfUin intake enabled")
     }
 
-    // ── service acquisition (multi-candidate, obfuscation/版本 tolerant) ──
+    // ── service acquisition (verified 9.3.95 call-sites) ──
     private fun acquireMsgService(cl: ClassLoader): Any? {
-        // A) QRoute.api(IKernelService or Kernel) — many NT builds expose kernel via QRoute
+        // A) MobileQQ → AppRuntime.getRuntimeService(IKernelService.class, "") → getMsgService()
+        runCatching {
+            val mobileQQ = Class.forName("mqq.app.MobileQQ", true, cl)
+            val inst = runCatching { mobileQQ.getMethod("getMobileQQ").invoke(null) }
+                .getOrNull() ?: runCatching {
+                    val f = mobileQQ.getDeclaredField("sMobileQQ").apply { isAccessible = true }
+                    f.get(null)
+                }.getOrNull() ?: return@runCatching
+
+            val runtime = runCatching { inst.javaClass.getMethod("getRuntime").invoke(inst) }
+                .recoverCatching { inst.javaClass.getMethod("peekAppRuntime").invoke(inst) }
+                .getOrNull() ?: return@runCatching
+
+            val kernel = invokeGetRuntimeService(runtime, cl) ?: return@runCatching
+            val ms = callGetMsgService(kernel)
+            if (ms != null) return ms
+        }
+
+        // B) QRoute.api(IKernelService) → getMsgService()
         runCatching {
             val api = Class.forName("com.tencent.mobileqq.qroute.QRoute", true, cl)
                 .getMethod("api", Class::class.java)
-            for (svc in listOf(
+            val kernelCls = Class.forName("com.tencent.qqnt.kernel.api.IKernelService", true, cl)
+            val kernel = api.invoke(null, kernelCls) ?: return@runCatching
+            val ms = callGetMsgService(kernel)
+            if (ms != null) return ms
+        }
+
+        // C) global kernel singleton fallback (older builds): QRoute.api(IMsgService-like)
+        runCatching {
+            val api = Class.forName("com.tencent.mobileqq.qroute.QRoute", true, cl)
+                .getMethod("api", Class::class.java)
+            for (candidate in listOf(
                 "com.tencent.qqnt.kernel.api.IKernelService",
-                "com.tencent.qqnt.kernel.api.IKernelMsgService",
-                "com.tencent.qqnt.kernel.nativeinterface.IMsgService"
+                "com.tencent.qqnt.kernel.api.impl.KernelServiceImpl"
             )) {
-                val inst = runCatching { api.invoke(null, Class.forName(svc, true, cl)) }.getOrNull()
-                    ?: continue
-                if (inst.javaClass.methods.any { it.name == "addKernelListener" }) return inst
-                // else it might be a kernel service that returns msgService
-                val gs = inst.javaClass.methods.firstOrNull { it.name == "getMsgService" && it.parameterCount == 0 }
-                val ms = runCatching { gs?.invoke(inst) }.getOrNull()
-                if (ms != null && ms.javaClass.methods.any { it.name == "addKernelListener" }) return ms
+                val c = runCatching { Class.forName(candidate, true, cl) }.getOrNull() ?: continue
+                val inst = runCatching { api.invoke(null, c) }.getOrNull() ?: continue
+                val ms = callGetMsgService(inst)
+                if (ms != null) return ms
             }
-        }
-
-        // B) KernelService impl singleton: getMsgService()
-        runCatching {
-            val kernelImpl = Class.forName("com.tencent.qqnt.kernel.api.impl.KernelService", true, cl)
-            val inst = staticInstance(kernelImpl) ?: return@runCatching
-            val gs = kernelImpl.methods.firstOrNull { it.name == "getMsgService" && it.parameterCount == 0 }
-            val ms = gs?.invoke(inst)
-            if (ms != null) return ms
-        }
-
-        // C) runtime -> kernel bridge (AppRuntime.getKernel() style)
-        runCatching {
-            val mobileQQ = Class.forName("mqq.app.MobileQQ", true, cl)
-            val inst = mobileQQ.getMethod("getMobileQQ").invoke(null)
-            val runtime = inst.javaClass.getMethod("getRuntime").invoke(inst)
-            val getKernel = runtime.javaClass.methods.firstOrNull {
-                it.name.contains("Kernel", true) && it.parameterCount == 0
-            }
-            val kernel = getKernel?.invoke(runtime) ?: return@runCatching
-            val gs = kernel.javaClass.methods.firstOrNull { it.name == "getMsgService" && it.parameterCount == 0 }
-            val ms = gs?.invoke(kernel)
-            if (ms != null) return ms
         }
 
         return null
     }
 
-    private fun staticInstance(c: Class<*>): Any? {
-        runCatching { val f = c.getDeclaredField("INSTANCE"); f.isAccessible = true; return f.get(null) }
-        runCatching {
-            val m = c.methods.firstOrNull { it.name == "getInstance" && it.parameterCount == 0 && java.lang.reflect.Modifier.isStatic(it.modifiers) }
-            return m?.invoke(null)
+    /** runtime.getRuntimeService(IKernelService.class, "") / "all" */
+    private fun invokeGetRuntimeService(runtime: Any, cl: ClassLoader): Any? {
+        val kernelCls = runCatching {
+            Class.forName("com.tencent.qqnt.kernel.api.IKernelService", true, cl)
+        }.getOrNull() ?: return null
+
+        val m = runtime.javaClass.methods.firstOrNull {
+            it.name == "getRuntimeService" && it.parameterCount == 2 &&
+                it.parameterTypes[0].isAssignableFrom(kernelCls)
+        } ?: runCatching {
+            runtime.javaClass.getMethod("getRuntimeService", Class::class.java, String::class.java)
+        }.getOrNull() ?: return null
+
+        for (process in arrayOf("", "all")) {
+            val r = runCatching { m.invoke(runtime, kernelCls, process) }.getOrNull()
+            if (r != null) return r
         }
+        return null
+    }
+
+    private fun callGetMsgService(kernel: Any): Any? {
+        val gs = kernel.javaClass.methods.firstOrNull {
+            (it.name == "getMsgService" || it.name == "getKernelMsgService") && it.parameterCount == 0
+        } ?: return null
+        val ms = runCatching { gs.invoke(kernel) }.getOrNull() ?: return null
+        if (ms.javaClass.methods.any { it.name == "addMsgListener" || it.name == "addKernelMsgListener" }) return ms
         return null
     }
 
     private fun resolveSelfUin(cl: ClassLoader): Long {
         return runCatching {
             val mobileQQ = Class.forName("mqq.app.MobileQQ", true, cl)
-            val inst = mobileQQ.getMethod("getMobileQQ").invoke(null)
-            val runtime = inst.javaClass.getMethod("getRuntime").invoke(inst)
+            val inst = runCatching { mobileQQ.getMethod("getMobileQQ").invoke(null) }.getOrNull() ?: return@runCatching 0L
+            val runtime = runCatching { inst.javaClass.getMethod("getRuntime").invoke(inst) }
+                .recoverCatching { inst.javaClass.getMethod("peekAppRuntime").invoke(inst) }.getOrNull() ?: return@runCatching 0L
             val m = runtime.javaClass.getMethod("getCurrentAccountUin")
             (m.invoke(runtime) as? String)?.toLongOrNull() ?: 0L
         }.getOrDefault(0L)
     }
 
-    // ── listener dispatch ──
+    // ── listener dispatch (name-agnostic) ──
     private inner class Handler : InvocationHandler {
         override fun invoke(proxy: Any, method: Method, args: Array<Any?>?): Any? {
             when {
                 method.name == "toString" -> return "MsgIntakeListener"
                 method.name == "hashCode" -> return System.identityHashCode(proxy)
                 method.name == "equals" -> return proxy === (args?.getOrNull(0))
-
-                // onReceiveMessage(List<Message>) and onReceivePassiveMessage(List<Message>)
-                method.name.contains("ReceiveMessage", true) ||
-                    method.name.contains("Passive", true) -> {
-                    val list = args?.firstOrNull() as? List<*> ?: return null
+                else -> {
+                    val list = args?.firstOrNull { it is List<*> } as? List<*> ?: return null
                     for (m in list) parseAndEnqueue(m)
                 }
             }
@@ -166,7 +192,6 @@ class MsgIntake(app: Application) : BaseFunction(app) {
             val senderUin = (get("getSenderUin") as? Long) ?: 0L
             if (selfUin != 0L && senderUin == selfUin) return  // ignore our own sends
 
-            // friends-only gate
             if (!WallConfig.intakeAllowStranger) {
                 if (!isFriend(senderUin)) {
                     Log.d("[$name] ignored non-friend $senderUin (allowStranger=false)")
@@ -174,7 +199,6 @@ class MsgIntake(app: Application) : BaseFunction(app) {
                 }
             }
 
-            // parse elements -> text + pics
             val elements = get("getElements") as? List<*> ?: return
             val sb = StringBuilder()
             val pics = ArrayList<String>()
@@ -199,11 +223,9 @@ class MsgIntake(app: Application) : BaseFunction(app) {
             val content = sb.toString().trim()
             val low = content.lowercase()
 
-            // operator commands inside an existing thread
             if (low in CMD_DONE.map { it.lowercase() }) { markPublishNow(senderUin); return }
             if (low in CMD_CANCEL.map { it.lowercase() }) { cancelLatest(senderUin); return }
 
-            // keyword gate (optional trigger prefix)
             if (WallConfig.intakeKeyword.isNotBlank() &&
                 !content.startsWith(WallConfig.intakeKeyword, ignoreCase = true) &&
                 pics.isEmpty()) return
@@ -227,20 +249,17 @@ class MsgIntake(app: Application) : BaseFunction(app) {
     }
 
     private fun isFriend(uin: Long): Boolean {
-        // best-effort; conservative false if we can't resolve -> only if stranger blocked
         return runCatching {
             val cl = app.classLoader
             val api = Class.forName("com.tencent.mobileqq.qroute.QRoute", true, cl).getMethod("api", Class::class.java)
             val buddySvc = Class.forName("com.tencent.qqnt.kernel.api.IBuddyService", true, cl)
             val svc = api.invoke(null, buddySvc) ?: return false
             val m = svc.javaClass.methods.firstOrNull { it.name == "getBuddyInfo" || it.name == "isBuddyExist" } ?: return false
-            // heuristic presence check
             val r = if (m.parameterCount == 1) m.invoke(svc, uin) else m.invoke(svc)
             r != null && r.toString() != "false" && !r.toString().contains("size=0")
         }.getOrDefault(false)
     }
 
-    // These need sendMsg; provided by CommandChannel if initialized, else no-op.
     private fun replyText(uin: Long, text: String) { CommandChannel.sendPrivate(app, uin, text) }
     private fun markPublishNow(uin: Long) {
         val pending = InboxClient.listPending(app).lastOrNull { it.senderUin == uin.toString() }
@@ -250,4 +269,6 @@ class MsgIntake(app: Application) : BaseFunction(app) {
         InboxClient.listPending(app).lastOrNull { it.senderUin == uin.toString() }
             ?.let { InboxClient.setState(app, it.id, Submission.State.REJECTED) }
     }
+
+    init { startInit() }
 }

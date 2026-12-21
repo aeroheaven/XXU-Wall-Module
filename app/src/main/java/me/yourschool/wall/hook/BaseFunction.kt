@@ -10,15 +10,28 @@ import me.yourschool.wall.util.Toast
  * - init() performs reflection/class lookup
  * - If init fails, isInit=false → all calls gracefully skip
  * - User is notified via Toast + logcat, no crash.
+ *
+ * NOTE: the base constructor runs BEFORE the subclass's `val name` is assigned,
+ * so init is kicked off by the subclass via startInit() after name exists —
+ * otherwise $name would be "null" in the toast.
  */
 abstract class BaseFunction(protected val app: Application) {
 
     var isInit: Boolean = false
         private set
 
+    private var initStarted: Boolean = false
+
     abstract val name: String
 
-    init {
+    /**
+     * Called from the subclass AFTER its `name` field is initialized (the base
+     * constructor runs before subclass fields exist, so an init-block here would
+     * see name == null).
+     */
+    protected fun startInit() {
+        if (initStarted) return
+        initStarted = true
         runCatching {
             init()
             isInit = true
