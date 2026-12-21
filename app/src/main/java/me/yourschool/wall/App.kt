@@ -1,16 +1,21 @@
 package me.yourschool.wall
 
 import android.app.Application
+import android.util.Log
 import me.yourschool.wall.config.WallConfig
 
 /**
- * Module's own Application (runs in the me.yourschool.wall process only,
- * NOT inside the injected QQ process). Initializes MMKV so the Settings UI
- * and the ConfigProvider share one store.
+ * Module's own Application (runs ONLY in the me.yourschool.wall process).
+ * Initialization here must NEVER throw — a storage/native failure falling back to
+ * defaults is acceptable, but crashing here means the app "won't open" at all.
  */
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
-        WallConfig.init(this)
+        try {
+            WallConfig.init(this)
+        } catch (t: Throwable) {
+            Log.w("XXUWall", "App init degraded: ${t.javaClass.simpleName} ${t.message}")
+        }
     }
 }
