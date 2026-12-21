@@ -46,9 +46,13 @@ class SettingsActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        WallConfig.init(this)
-        setContentView(buildUi())
-        setTitle(R.string.app_name)
+        try {
+            WallConfig.init(this)
+            setContentView(buildUi())
+            setTitle(R.string.app_name)
+        } catch (e: Throwable) {
+            me.yourschool.wall.util.CrashReporter.showFallback(this, e)
+        }
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()

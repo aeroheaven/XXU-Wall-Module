@@ -3,6 +3,7 @@ package me.yourschool.wall
 import android.app.Application
 import android.util.Log
 import me.yourschool.wall.config.WallConfig
+import me.yourschool.wall.util.CrashReporter
 
 /**
  * Module's own Application (runs ONLY in the me.yourschool.wall process).
@@ -13,6 +14,7 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         try {
+            CrashReporter.install(this)
             WallConfig.init(this)
         } catch (t: Throwable) {
             Log.w("XXUWall", "App init degraded: ${t.javaClass.simpleName} ${t.message}")

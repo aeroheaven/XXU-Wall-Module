@@ -33,9 +33,17 @@ class InboxActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        WallConfig.init(this)
-        Inbox.init(this)
+        try {
+            WallConfig.init(this)
+            Inbox.init(this)
+            buildAndSetContent()
+            setTitle("收件箱")
+        } catch (e: Throwable) {
+            me.yourschool.wall.util.CrashReporter.showFallback(this, e)
+        }
+    }
 
+    private fun buildAndSetContent() {
         adapter = SubAdapter()
         rv = RecyclerView(this).apply {
             layoutManager = LinearLayoutManager(this@InboxActivity)
@@ -50,10 +58,12 @@ class InboxActivity : AppCompatActivity() {
             addView(empty, ViewGroup.LayoutParams(-1, -1))
         }
         setContentView(root)
-        setTitle("收件箱")
     }
 
-    override fun onResume() { super.onResume(); reload() }
+    override fun onResume() {
+        super.onResume()
+        if (::adapter.isInitialized && ::empty.isInitialized) reload()
+    }
 
     private fun reload() {
         items.clear(); items.addAll(Inbox.all().sortedByDescending { it.submittedAtMs })
