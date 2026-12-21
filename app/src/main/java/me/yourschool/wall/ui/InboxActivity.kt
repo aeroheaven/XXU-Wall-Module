@@ -30,20 +30,6 @@ class InboxActivity : AppCompatActivity() {
     private lateinit var rv: RecyclerView
     private lateinit var empty: TextView
     private lateinit var adapter: SubAdapter
-
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        try {
-            WallConfig.init(this)
-            Inbox.init(this)
-            buildAndSetContent()
-            setTitle("收件箱")
-        } catch (e: Throwable) {
-            me.yourschool.wall.util.CrashReporter.showFallback(this, e)
-        }
-    }
-
-    private lateinit var adapter: SubAdapter
     private lateinit var diag: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
