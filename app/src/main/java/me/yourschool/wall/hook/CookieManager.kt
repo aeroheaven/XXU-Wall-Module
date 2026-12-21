@@ -61,17 +61,34 @@ class CookieManager(app: Application) : BaseFunction(app) {
         VersionBridge.detect(app)
         val cl = app.classLoader
 
+        // Do NOT hard-fail if the UIN isn't ready yet: right after QQ starts,
+        // AppRuntime.getCurrentAccountUin() can briefly return "". Failing here
+        // permanently disables cookie/publish even though the runtime becomes
+        // available moments later. Resolve lazily on demand instead.
         uin = resolveUin(cl)
         if (uin.isEmpty()) {
-            throw RuntimeException("Cannot resolve current UIN (AppRuntime.getCurrentAccountUin) - QQ not fully logged in?")
+            Log.w("[$name] UIN not ready at init; will retry lazily on refreshCookies()")
+        } else {
+            Log.i("[$name] uin=$uin")
         }
-        Log.i("[$name] uin=$uin")
 
         resolvePskeyService(cl)   // soft: if it fails we still fall back on-demand
     }
 
+    /** Ensure the current UIN is known; re-resolve if QQ runtime was late. */
+    private fun ensureUin(): Boolean {
+        if (uin.isNotEmpty()) return true
+        uin = resolveUin(app.classLoader)
+        if (uin.isNotEmpty()) Log.i("[$name] uin resolved lazly=$uin")
+        return uin.isNotEmpty()
+    }
+
     fun refreshCookies(): Boolean {
         if (!isInit) return false
+        if (!ensureUin()) {
+            Log.w("[$name] refreshCookies skipped: UIN still unavailable (QQ not logged in yet?)")
+            return false
+        }
         if (resolvePskeyService(app.classLoader) && fetchViaPskeyService()) {
             Log.d("[$name] p_skey via IPskeyManager (QRoute)")
             return true
@@ -89,6 +106,7 @@ class CookieManager(app: Application) : BaseFunction(app) {
     }
 
     fun buildCookieHeader(): String {
+        ensureUin()
         val parts = mutableListOf<String>()
         if (pSkey.isNotEmpty()) parts.add("p_skey=$pSkey")
         if (ptKey.isNotEmpty()) parts.add("pt_key=$ptKey")
