@@ -43,9 +43,19 @@ jobs:
           name: app-debug
           path: app/build/outputs/apk/debug/app-debug.apk
 
-      # Debug is ALWAYS signed with the committed fixed key (deterministic identity).
-      # Release uses a maintainer key only if WALL_RELEASE_* secrets exist; otherwise
-      # the build file falls back to the same fixed debug key (still signed & stable).
+      # ---- Rolling pre-release on every main push (auto, no manual upload) ----
+      - name: Update 'edge' prerelease
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: edge
+          name: "Edge build (latest main)"
+          prerelease: true
+          make_latest: false
+          files: app/build/outputs/apk/debug/app-debug.apk
+          body: "自动滚动构建：每次 push 到 main 由 CI 更新此预发布的 app-debug.apk。固定签名。"
+
+      # ---- Stable release on tag push ----
       - name: Prepare release signing (optional maintainer key)
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
@@ -54,7 +64,7 @@ jobs:
             echo "$WALL_RELEASE_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
             echo "WALL_RELEASE_STORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
           else
-            echo "No WALL_RELEASE_KEYSTORE_B64 secret -> release will use the fixed committed debug key"
+            echo "No WALL_RELEASE_KEYSTORE_B64 secret -> release uses the fixed committed debug key"
           fi
         env:
           WALL_RELEASE_KEYSTORE_B64: ${{ secrets.WALL_RELEASE_KEYSTORE_B64 }}
@@ -70,14 +80,7 @@ jobs:
           WALL_RELEASE_KEY_ALIAS: ${{ secrets.WALL_RELEASE_KEY_ALIAS }}
           WALL_RELEASE_KEY_PASSWORD: ${{ secrets.WALL_RELEASE_KEY_PASSWORD }}
 
-      - name: Upload Release Artifact
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: actions/upload-artifact@v4
-        with:
-          name: app-release
-          path: app/build/outputs/apk/release/app-release.apk
-
-      - name: Create Release
+      - name: Publish stable Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
@@ -85,3 +88,4 @@ jobs:
             app/build/outputs/apk/release/app-release.apk
             app/build/outputs/apk/debug/app-debug.apk
           generate_release_notes: true
+          make_latest: true
