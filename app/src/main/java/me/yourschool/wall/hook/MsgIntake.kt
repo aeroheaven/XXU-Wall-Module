@@ -78,14 +78,13 @@ class MsgIntake(app: Application) : BaseFunction(app) {
                 "com.tencent.qqnt.kernel.api.IKernelMsgService",
                 "com.tencent.qqnt.kernel.nativeinterface.IMsgService"
             )) {
-                runCatching {
-                    val inst = api.invoke(null, Class.forName(svc, true, cl)) ?: continue
-                    if (inst.javaClass.methods.any { it.name == "addKernelListener" }) return inst
-                    // else it might be a kernel service that returns msgService
-                    val gs = inst.javaClass.methods.firstOrNull { it.name == "getMsgService" && it.parameterCount == 0 }
-                    val ms = gs?.invoke(inst)
-                    if (ms != null && ms.javaClass.methods.any { it.name == "addKernelListener" }) return ms
-                }
+                val inst = runCatching { api.invoke(null, Class.forName(svc, true, cl)) }.getOrNull()
+                    ?: continue
+                if (inst.javaClass.methods.any { it.name == "addKernelListener" }) return inst
+                // else it might be a kernel service that returns msgService
+                val gs = inst.javaClass.methods.firstOrNull { it.name == "getMsgService" && it.parameterCount == 0 }
+                val ms = runCatching { gs?.invoke(inst) }.getOrNull()
+                if (ms != null && ms.javaClass.methods.any { it.name == "addKernelListener" }) return ms
             }
         }
 

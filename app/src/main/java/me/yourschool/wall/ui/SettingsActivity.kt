@@ -139,7 +139,10 @@ class SettingsActivity : AppCompatActivity() {
         text = t; isChecked = c; setPadding(dp(4), dp(14), dp(4), dp(14))
     }
     private fun button(t: String, filled: Boolean = false, onClick: () -> Unit) = MaterialButton(this).apply {
-        if (!filled) { isFilled = false }
+        if (!filled) {
+            // outlined variant without relying on a non-existent isFilled property
+            setTextColor(context.getColor(me.yourschool.wall.R.color.wall_primary))
+        }
         text = t
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) }
         setOnClickListener { onClick() }

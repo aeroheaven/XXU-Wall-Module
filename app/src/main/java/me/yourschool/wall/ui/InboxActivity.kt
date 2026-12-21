@@ -98,7 +98,7 @@ class InboxActivity : AppCompatActivity() {
             holder.actions.removeAllViews()
             if (s.state == Submission.State.PENDING) {
                 holder.actions.addView(actionBtn("发布") {
-                    InboxClient.publishNow(this, s.id)
+                    InboxClient.publishNow(this@InboxActivity, s.id)
                     Inbox.setState(s.id, Submission.State.PENDING)
                     toast("已请求发布（QQ 进程将执行）")
                 })
@@ -111,7 +111,7 @@ class InboxActivity : AppCompatActivity() {
         }
 
         private fun actionBtn(t: String, onClick: () -> Unit) =
-            MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+            MaterialButton(this@InboxActivity, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
                 text = t
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
