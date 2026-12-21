@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.Wall" parent="android:Theme.Material.Light">
-        <item name="android:windowNoTitle">false</item>
+    <!-- Material 3 (Material Components) theme for the module UI -->
+    <style name="Theme.Wall" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/wall_primary</item>
+        <item name="colorSecondary">@color/wall_secondary</item>
     </style>
 </resources>

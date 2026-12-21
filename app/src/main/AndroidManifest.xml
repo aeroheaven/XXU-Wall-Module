@@ -24,11 +24,12 @@
             android:name="xposedscope"
             android:resource="@array/xposed_scope" />
 
-        <!-- Settings / launcher activity -->
+        <!-- Settings / launcher activity (Material 3) -->
         <activity
             android:name=".ui.SettingsActivity"
             android:exported="true"
-            android:label="@string/app_name">
+            android:label="@string/app_name"
+            android:theme="@style/Theme.Wall">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -40,11 +41,26 @@
             </intent-filter>
         </activity>
 
+        <!-- Inbox: review & publish captured submissions -->
+        <activity
+            android:name=".ui.InboxActivity"
+            android:exported="false"
+            android:label="@string/app_name"
+            android:parentActivityName=".ui.SettingsActivity"
+            android:theme="@style/Theme.Wall" />
+
         <!-- Cross-process config store so the injected QQ process can read
              settings written by this module's own UI. -->
         <provider
             android:name=".config.ConfigProvider"
             android:authorities="me.yourschool.wall.config"
+            android:exported="true"
+            android:grantUriPermissions="false" />
+
+        <!-- Cross-process inbox: QQ process enqueues reads back via this provider -->
+        <provider
+            android:name=".inbox.InboxProvider"
+            android:authorities="me.yourschool.wall.inbox"
             android:exported="true"
             android:grantUriPermissions="false" />
 

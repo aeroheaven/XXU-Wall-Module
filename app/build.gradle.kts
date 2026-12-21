@@ -80,7 +80,12 @@ dependencies {
     // AndroidX core for context access
     implementation("androidx.core:core-ktx:1.12.0")
 
-    // MMKV for persistent storage (M5+)
+    // Material Design 3 (UI toolkit + theme)
+    implementation("androidx.appcompat:appcompat:1.6.1")
+    implementation("com.google.android.material:material:1.11.0")
+    implementation("androidx.recyclerview:recyclerview:1.3.2")
+
+    // MMKV for persistent storage
     implementation("com.tencent:mmkv:1.3.5")
 
     // Kotlin stdlib

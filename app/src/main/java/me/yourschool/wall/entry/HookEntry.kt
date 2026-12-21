@@ -1,35 +1,39 @@
 package me.yourschool.wall.entry
 
 import android.app.Application
-import android.content.Context
 import de.robv.android.xposed.IXposedHookLoadPackage
 import de.robv.android.xposed.callbacks.XC_LoadPackage
 import me.yourschool.wall.config.WallConfig
 import me.yourschool.wall.hook.CookieManager
+import me.yourschool.wall.hook.MsgIntake
+import me.yourschool.wall.inbox.Inbox
 import me.yourschool.wall.poller.PollScheduler
 import me.yourschool.wall.processor.SubmissionProcessor
-import me.yourschool.wall.source.HttpSource
 import me.yourschool.wall.status.StatusStore
 import me.yourschool.wall.util.Log
 
 /**
- * Xposed module entry point.
- * Loaded by LSPosed / LSPatch when com.tencent.mobileqq is started.
+ * Xposed module entry point, loaded into com.tencent.mobileqq by LSPosed/LSPatch.
  *
- * Timing strategy:
- *   We hook Application.onCreate() to ensure QQ internal services are
- *   initialized before we attempt reflection. Hooking too early (at
- *   handleLoadPackage) means MobileQQ.sMobileQQ is still null.
+ * Runtime order (all inside the QQ process, graceful-degrade on each step):
+ *   1. WallConfig   ← read settings from module-hosted ContentProvider
+ *   2. Inbox        ← local submission queue (QQ-process owned + mirrored via provider)
+ *   3. CookieManager← p_skey via QRoute IPskeyManager
+ *   4. MsgIntake    ← receive QQ private-chat 投稿, enqueue into Inbox
+ *   5. Scheduler    ← drains Inbox → Qzone publish (auto or manual)
  */
 class HookEntry : IXposedHookLoadPackage {
 
     companion object {
         private const val TARGET_PACKAGE = "com.tencent.mobileqq"
 
-        // Global references (initialized once per process)
         @Volatile lateinit var cookieManager: CookieManager
             private set
+        @Volatile var msgIntake: MsgIntake? = null
+            private set
         @Volatile var statusStore: StatusStore? = null
+            private set
+        @Volatile var processor: SubmissionProcessor? = null
             private set
         @Volatile var scheduler: PollScheduler? = null
             private set
@@ -40,33 +44,19 @@ class HookEntry : IXposedHookLoadPackage {
 
     override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
         if (lpparam.packageName != TARGET_PACKAGE) return
-        if (lpparam.processName.contains(":")) return // skip sub-processes
+        if (lpparam.processName.contains(":")) return // main process only
 
         Log.i("=== XXU Wall Module loaded into ${lpparam.processName} ===")
 
-        // Hook Application.onCreate to delay our init until QQ services are ready
         try {
-            val appClass = lpparam.classLoader.loadClass("com.tencent.mobileqq.startup.app.QQApplication")
-            // Fallback: try the base class
-            val target = try {
-                appClass.getDeclaredMethod("onCreate")
-            } catch (_: NoSuchMethodException) {
-                // QQ might use a different Application subclass
-                lpparam.classLoader.loadClass("android.app.Application")
-                    .getDeclaredMethod("onCreate")
-            }
-
             de.robv.android.xposed.XposedHelpers.findAndHookMethod(
                 "android.app.Application",
                 lpparam.classLoader,
                 "onCreate",
                 object : de.robv.android.xposed.XC_MethodHook() {
                     override fun afterHookedMethod(param: MethodHookParam) {
-                        // Only run once, and only for the main QQ Application
                         if (isReady) return
-                        if (param.thisObject !is Application) return
-                        val app = param.thisObject as Application
-                        // Delay slightly to let QQ's internal init complete
+                        val app = param.thisObject as? Application ?: return
                         android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
                             initializeModule(app)
                         }, 3000)
@@ -75,27 +65,21 @@ class HookEntry : IXposedHookLoadPackage {
             )
         } catch (e: Exception) {
             Log.e("Failed to hook Application.onCreate, trying direct init", e)
-            // Direct initialization attempt (may work if process is warm)
-            try {
+            runCatching {
                 val app = de.robv.android.xposed.XposedHelpers.callStaticMethod(
-                    lpparam.classLoader.loadClass("mqq.app.MobileQQ"),
-                    "getMobileQQ"
+                    lpparam.classLoader.loadClass("mqq.app.MobileQQ"), "getMobileQQ"
                 ) as? Application
-                if (app != null) {
-                    initializeModule(app)
-                }
-            } catch (_: Exception) {
-                Log.e("Cannot obtain Application context - module will not function")
-            }
+                app?.let { initializeModule(it) }
+            }.onFailure { Log.e("Cannot obtain Application context - module inactive", it) }
         }
     }
 
     private fun initializeModule(app: Application) {
         Log.i("[Init] Starting module initialization...")
-
         runCatching {
             WallConfig.init(app)
-            // Load the sensitive-word list if the operator configured a path.
+            Inbox.init(app)
+
             if (WallConfig.sensitiveWordsPath.isNotBlank()) {
                 runCatching {
                     me.yourschool.wall.compliance.ComplianceGate.loadSensitiveWords(
@@ -104,23 +88,27 @@ class HookEntry : IXposedHookLoadPackage {
                 }.onFailure { Log.w("[Init] sensitive word load failed: ${it.message}") }
             }
 
-            // Initialize cookie manager (depends on TicketManager being ready)
+            // Cookie (needed to publish) — failure here is not fatal for intake.
             cookieManager = CookieManager(app)
 
-            if (cookieManager.isInit) {
-                val ok = cookieManager.refreshCookies()
-                if (ok) {
-                    Log.i("[Init] ✓ Cookies obtained: p_skey=${cookieManager.pSkey.take(8)}..., uin=${cookieManager.uin}")
-                } else {
-                    Log.w("[Init] Cookie refresh failed at init - will retry on first operation")
-                }
-                isReady = true
+            // Private-chat intake (the 投稿 entry). Independent of cookie success.
+            if (WallConfig.intakeEnabled) {
+                msgIntake = runCatching { MsgIntake(app) }
+                    .onFailure { Log.w("[Init] MsgIntake unavailable: ${it.message}") }
+                    .getOrNull()
+            }
 
-                // M5/M6 wiring
-                statusStore = StatusStore(app)
-                val processor = SubmissionProcessor(app, HttpSource(), statusStore!!)
-                scheduler = PollScheduler(app, processor).also { it.start() }
-                Log.i("[Init] Module fully online. scheduler running.")
+            statusStore = StatusStore(app)
+            val proc = SubmissionProcessor(app, statusStore!!)
+            processor = proc
+
+            isReady = cookieManager.isInit
+            if (cookieManager.isInit) {
+                cookieManager.refreshCookies()
+                scheduler = PollScheduler(app, proc).also { it.start() }
+                Log.i("[Init] ✓ Module online. intake=${msgIntake?.isInit == true} cookie=ok scheduler=running")
+            } else {
+                Log.w("[Init] Module partially online (cookie pending). Intake active: ${msgIntake?.isInit == true}")
             }
         }.onFailure { e ->
             Log.e("[Init] Module initialization failed", e)

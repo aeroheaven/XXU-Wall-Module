@@ -37,21 +37,19 @@ class ConfigProvider : ContentProvider() {
         val mmkv = MMKV.mmkvWithID(MMKV_ID)
         for (key in WallConfig.ALL_KEYS) {
             val value = when (key) {
-                WallConfig.KEY_SOURCE_API_URL -> mmkv.decodeString(key, "")
                 WallConfig.KEY_WATERMARK_TEXT -> mmkv.decodeString(key, "XX大学万能墙")
                 WallConfig.KEY_SENSITIVE_WORDS_PATH -> mmkv.decodeString(key, "")
-                WallConfig.KEY_REVIEW_API_URL -> mmkv.decodeString(key, "")
-                WallConfig.KEY_REVIEW_MODE -> mmkv.decodeString(key, "both")
+                WallConfig.KEY_INTAKE_CATEGORY -> mmkv.decodeString(key, "树洞")
+                WallConfig.KEY_INTAKE_KEYWORD -> mmkv.decodeString(key, "")
                 WallConfig.KEY_PUBLISH_INTERVAL_MIN -> mmkv.decodeInt(key, 40).toString()
                 WallConfig.KEY_PUBLISH_INTERVAL_MAX -> mmkv.decodeInt(key, 120).toString()
                 WallConfig.KEY_DAILY_LIMIT -> mmkv.decodeInt(key, 50).toString()
-                WallConfig.KEY_UGC_RIGHT -> mmkv.decodeInt(key, 1).toString()
-                WallConfig.KEY_REVIEW_TIMEOUT_SEC -> mmkv.decodeInt(key, 15).toString()
                 WallConfig.KEY_COOLDOWN_SEC -> mmkv.decodeInt(key, 60).toString()
-                WallConfig.KEY_POLL_INTERVAL_SEC -> mmkv.decodeInt(key, 120).toString()
+                WallConfig.KEY_UGC_RIGHT -> mmkv.decodeInt(key, 1).toString()
                 WallConfig.KEY_ARCHIVE_RETENTION_DAYS -> mmkv.decodeInt(key, 180).toString()
-                WallConfig.KEY_AUTO_PUBLISH -> mmkv.decodeBool(key, true).toString()
-                WallConfig.KEY_REVIEW_FAIL_OPEN -> mmkv.decodeBool(key, false).toString()
+                WallConfig.KEY_AUTO_PUBLISH -> mmkv.decodeBool(key, false).toString()
+                WallConfig.KEY_INTAKE_ENABLED -> mmkv.decodeBool(key, true).toString()
+                WallConfig.KEY_INTAKE_ALLOW_STRANGER -> mmkv.decodeBool(key, false).toString()
                 else -> ""
             } ?: ""
             cursor.addRow(arrayOf(key, value))

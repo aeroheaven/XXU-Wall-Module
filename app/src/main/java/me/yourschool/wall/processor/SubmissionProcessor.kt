@@ -1,28 +1,28 @@
 package me.yourschool.wall.processor
 
 import android.app.Application
-import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import me.yourschool.wall.compliance.ComplianceGate
 import me.yourschool.wall.config.WallConfig
 import me.yourschool.wall.entry.HookEntry
 import me.yourschool.wall.image.ImageRenderer
 import me.yourschool.wall.image.Watermark
+import me.yourschool.wall.inbox.InboxClient
+import me.yourschool.wall.inbox.Submission
 import me.yourschool.wall.qzone.HighwayImageUploader
 import me.yourschool.wall.qzone.PublishResult
 import me.yourschool.wall.qzone.QzonePublish
 import me.yourschool.wall.qzone.QzonePublishReflection
-import me.yourschool.wall.source.SourceApi
-import me.yourschool.wall.source.Submission
-import me.yourschool.wall.status.SerialNumber
 import me.yourschool.wall.status.StatusStore
 import me.yourschool.wall.util.Log
 import java.io.File
 import java.security.MessageDigest
-import java.util.concurrent.ConcurrentLinkedQueue
 
 /**
- * Single-submission pipeline: source → compliance → render → upload → publish → store.
+ * Publish pipeline for submissions captured from QQ private chat.
+ * inbox -> compliance -> render+watermark -> publish to Qzone -> mark state.
+ *
+ * No external HTTP: the queue is the module-hosted InboxProvider, read via InboxClient.
  */
 sealed class WorkOutcome {
     object Nothing : WorkOutcome()
@@ -33,12 +33,8 @@ sealed class WorkOutcome {
 
 class SubmissionProcessor(
     private val app: Application,
-    private val source: SourceApi,
     private val store: StatusStore
 ) {
-
-    private val queue = ConcurrentLinkedQueue<PendingWork>()
-    @Volatile private var attempts = 0
 
     private val renderer = ImageRenderer(app)
     private val template: String = runCatching {
@@ -52,142 +48,138 @@ class SubmissionProcessor(
         runCatching { QzonePublishReflection(app) }.getOrNull()?.takeIf { it.isInit }
     }
 
-    private val archiveDir: File by lazy {
-        File(app.filesDir, "wall_archive").apply { mkdirs() }
-    }
-    private val imageDir: File by lazy {
-        File(app.filesDir, "wall_images").apply { mkdirs() }
-    }
-
-    fun refreshPendingFromSource() {
-        val pending = source.fetchPending(limit = 20)
-        val known = store.allSerials()
-        for (s in pending) {
-            // Skip if already in ledger (state == PUBLISHED/REJECTED handled at fetch time server-side,
-            // but double-check locally to be safe)
-            val existing = store.allEntries().firstOrNull { it.submissionId == s.id }
-            if (existing != null && existing.state != StatusStore.State.FAILED) continue
-            val serial = existing?.serial ?: s.deriveSerial(known).full
-            queue.add(PendingWork(s, serial))
-        }
-        Log.d("[Processor] queue size=${queue.size}")
-    }
+    private val archiveDir: File by lazy { File(app.filesDir, "wall_archive").apply { mkdirs() } }
+    private val imageDir: File by lazy { File(app.filesDir, "wall_images").apply { mkdirs() } }
 
     fun tryResumeIfCookieValid(): Boolean = HookEntry.cookieManager.refreshCookies()
 
     fun processOne(): WorkOutcome {
-        val work = queue.poll() ?: return WorkOutcome.Nothing
-        val s = work.submission
+        // Manual requests: operator "发布" from QQ-chat command OR the UI (via provider).
+        val manualId = ManualPublish.poll()
+            ?: InboxClient.takePublishRequests(app).firstOrNull()
+        val target: Submission? = manualId?.let { id ->
+            InboxClient.listAll(app).firstOrNull { it.id == id }
+        } ?: InboxClient.listPending(app).firstOrNull()
 
-        // Download any remote images
-        val localImages = s.imagePaths.mapNotNull { ensureLocal(it) }
-
-        // 1. Compliance (text + cooldown + image review) — identity binding not enforced
-        val bitmapForReview: Bitmap? = localImages.firstOrNull()?.let {
-            BitmapFactory.decodeFile(it)
-        }
-        val deny = ComplianceGate.allow(
-            content = s.content,
-            submitterKey = s.submitter.ifBlank { s.id },
-            bitmap = bitmapForReview,
-            path = localImages.firstOrNull()?.let(::File)
-        )
-        if (deny != null) {
-            Log.w("[Processor] Rejected ${work.serial}: $deny")
-            store.upsert(newEntry(work, StatusStore.State.REJECTED))
-            source.markRejected(s.id, deny)
-            return WorkOutcome.Failed(++attempts, deny)
+        if (target == null) return WorkOutcome.Nothing
+        // Skip non-pending rows unless explicitly requested
+        if (target.state != Submission.State.PENDING) {
+            if (manualId == null) return WorkOutcome.Nothing
+            InboxClient.setState(app, target.id, Submission.State.PENDING)
         }
 
-        // 2. Compose rendered image (wall card with watermark)
-        val vars = mapOf(
-            "title" to "${WallConfig.watermarkText}",
-            "category" to s.category,
-            "time" to java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US)
-                .format(java.util.Date(s.submittedAtMs)),
-            "content" to s.content + "\n\n【单号 ${work.serial}】",
-            "serial" to work.serial
-        )
-        val card = renderer.render(template, vars)
-            ?: return fail(work, "render failed")
+        return publish(app, target, store, renderer, template, publishCgi, publishNative, archiveDir, imageDir)
+    }
 
-        val cardWatermarked = Watermark.apply(card, WallConfig.watermarkText, work.serial)
-        val cardPath = HighwayImageUploader.saveBitmapForUpload(cardWatermarked, imageDir, "card_${work.serial}")
+    companion object {
+        /** Publish one known submission; reusable by the UI-driven manual path too. */
+        fun publish(
+            app: Application,
+            s: Submission,
+            store: StatusStore,
+            renderer: ImageRenderer,
+            template: String,
+            publishCgi: QzonePublish?,
+            publishNative: QzonePublishReflection?,
+            archiveDir: File,
+            imageDir: File
+        ): WorkOutcome {
+            val serial = s.serial.ifBlank {
+                SerialNumber2.generate(s.category, store.allSerials())
+            }
+            val localImages = s.imagePaths.mapNotNull { ensureLocal(app, it, imageDir) }
 
-        // Final images for the post: card + (optional) original images watermarked
-        val finalImages = mutableListOf(cardPath)
-        for (p in localImages) {
-            val src = BitmapFactory.decodeFile(p) ?: continue
-            val wm = Watermark.apply(src, WallConfig.watermarkText, work.serial)
-            val archived = HighwayImageUploader.saveBitmapForUpload(wm, archiveDir, "img_${work.serial}")
-            finalImages.add(archived)
-        }
-
-        // 3. Publish: prefer native reflection, fall back to CGI
-        val nativeTid = publishNative?.publishWithImagesNative(s.content, finalImages, WallConfig.ugcRight)
-        val result: PublishResult? = if (nativeTid != null)
-            PublishResult.Success(nativeTid)
-        else publishCgi?.publishWithImages(s.content, finalImages, WallConfig.ugcRight)
-            ?: run {
-                if (finalImages.size == 1) // text only fallback
-                    publishCgi?.publishText(s.content, WallConfig.ugcRight)
-                else null
+            // Compliance
+            val bitmapForReview = localImages.firstOrNull()?.let { BitmapFactory.decodeFile(it) }
+            val deny = ComplianceGate.allow(
+                content = s.content,
+                submitterKey = s.senderUin.ifBlank { s.senderName },
+                bitmap = bitmapForReview,
+                path = localImages.firstOrNull()?.let(::File)
+            )
+            if (deny != null) {
+                InboxClient.setState(app, s.id, Submission.State.REJECTED)
+                store.upsert(entry(s, serial, Submission.State.REJECTED))
+                Log.w("[Processor] Rejected $serial: $deny")
+                return WorkOutcome.Failed(1, deny)
             }
 
-        if (result == null) return fail(work, "no publish path available")
+            // Render card + watermark
+            val vars = mapOf(
+                "title" to WallConfig.watermarkText,
+                "category" to s.category,
+                "time" to java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US)
+                    .format(java.util.Date(s.submittedAtMs)),
+                "content" to s.content + "\n\n【单号 $serial】",
+                "serial" to serial
+            )
+            val card = renderer.render(template, vars)
+                ?: run { InboxClient.setState(app, s.id, Submission.State.FAILED); return WorkOutcome.Failed(1, "render failed") }
+            val cardPath = HighwayImageUploader.saveBitmapForUpload(
+                Watermark.apply(card, WallConfig.watermarkText, serial), imageDir, "card_$serial")
 
-        return when (result) {
-            is PublishResult.Success -> {
-                attempts = 0
-                store.upsert(newEntry(work, StatusStore.State.PUBLISHED, result.tid, finalImages.first()))
-                source.markDone(s.id, result.tid, finalImages.first())
-                Log.i("[Processor] ✓ Published ${work.serial} tid=${result.tid}")
-                WorkOutcome.Published(work.serial, result.tid)
+            val finalImages = mutableListOf(cardPath)
+            for (p in localImages) {
+                val src = BitmapFactory.decodeFile(p) ?: continue
+                val wm = Watermark.apply(src, WallConfig.watermarkText, serial)
+                finalImages.add(HighwayImageUploader.saveBitmapForUpload(wm, archiveDir, "img_$serial"))
             }
-            is PublishResult.CookieExpired -> WorkOutcome.CookieExpired
-            is PublishResult.Error -> fail(work, "publish error code=${result.code} ${result.message}")
+
+            val nativeTid = publishNative?.publishWithImagesNative(s.content, finalImages, WallConfig.ugcRight)
+            val result: PublishResult? = nativeTid?.let { PublishResult.Success(it) }
+                ?: publishCgi?.publishWithImages(s.content, finalImages, WallConfig.ugcRight)
+                ?: if (finalImages.size == 1) publishCgi?.publishText(s.content, WallConfig.ugcRight) else null
+
+            if (result == null) {
+                InboxClient.setState(app, s.id, Submission.State.FAILED)
+                return WorkOutcome.Failed(1, "no publish path available")
+            }
+
+            return when (result) {
+                is PublishResult.Success -> {
+                    InboxClient.setState(app, s.id, Submission.State.PUBLISHED)
+                    store.upsert(entry(s, serial, Submission.State.PUBLISHED, result.tid, finalImages.first()))
+                    Log.i("[Processor] ✓ Published $serial tid=${result.tid}")
+                    me.yourschool.wall.hook.CommandChannel.sendPrivate(
+                        app, s.senderUin.toLongOrNull() ?: 0L, "你的投稿已发布，单号 $serial")
+                    WorkOutcome.Published(serial, result.tid)
+                }
+                is PublishResult.CookieExpired -> WorkOutcome.CookieExpired
+                is PublishResult.Error -> {
+                    InboxClient.setState(app, s.id, Submission.State.FAILED)
+                    WorkOutcome.Failed(1, "publish error code=${result.code} ${result.message}")
+                }
+            }
         }
+
+        private fun entry(
+            s: Submission, serial: String, st: Submission.State,
+            tid: String = "", img: String = ""
+        ) = StatusStore.Entry(
+            serial = serial, submissionId = s.id, submitter = s.senderName.ifBlank { s.senderUin },
+            studentIdHash = s.senderUin, category = s.category, contentHash = sha1(s.content),
+            originalImages = s.imagePaths,
+            state = when (st) {
+                Submission.State.PUBLISHED -> StatusStore.State.PUBLISHED
+                Submission.State.REJECTED -> StatusStore.State.REJECTED
+                Submission.State.FAILED -> StatusStore.State.FAILED
+                Submission.State.PENDING -> StatusStore.State.PENDING
+            },
+            tid = tid, publishedImagePath = img
+        )
+
+        private fun ensureLocal(app: Application, path: String, dir: File): String? {
+            val f = File(path)
+            return if (f.exists()) path else null
+        }
+
+        private fun sha1(s: String): String =
+            MessageDigest.getInstance("SHA-1").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
     }
 
-    private fun fail(work: PendingWork, reason: String): WorkOutcome {
-        store.upsert(newEntry(work, StatusStore.State.FAILED))
-        attempts++
-        return WorkOutcome.Failed(attempts, reason)
+    // thin alias so companion can build serials without importing the data class
+    private object SerialNumber2 {
+        fun generate(category: String, existing: Set<String>): String =
+            me.yourschool.wall.status.SerialNumber.generate(category, existing).full
     }
-
-    private fun newEntry(
-        work: PendingWork,
-        state: StatusStore.State,
-        tid: String = "",
-        publishedImagePath: String = ""
-    ): StatusStore.Entry = StatusStore.Entry(
-        serial = work.serial,
-        submissionId = work.submission.id,
-        submitter = work.submission.submitter,
-        studentIdHash = work.submission.studentIdHash,
-        category = work.submission.category,
-        contentHash = sha1(work.submission.content),
-        originalImages = work.submission.imagePaths,
-        state = state,
-        tid = tid,
-        publishedImagePath = publishedImagePath
-    )
-
-    private fun ensureLocal(pathOrUrl: String): String? {
-        if (!pathOrUrl.startsWith("http", true)) return pathOrUrl
-        return runCatching {
-            val url = java.net.URL(pathOrUrl)
-            val conn = url.openConnection() as java.net.HttpURLConnection
-            conn.connectTimeout = 10000; conn.readTimeout = 30000
-            val out = File(imageDir, "src_${System.currentTimeMillis()}_${
-                sha1(pathOrUrl).take(8)}.img")
-            out.outputStream().use { conn.inputStream.copyTo(it) }
-            out.absolutePath
-        }.onFailure { Log.e("[Processor] download failed: $pathOrUrl", it) }.getOrNull()
-    }
-
-    private fun sha1(s: String): String =
-        MessageDigest.getInstance("SHA-1").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
-
-    private data class PendingWork(val submission: Submission, val serial: String)
 }

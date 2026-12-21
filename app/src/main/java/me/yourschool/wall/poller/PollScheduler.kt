@@ -2,6 +2,8 @@ package me.yourschool.wall.poller
 
 import android.app.Application
 import me.yourschool.wall.config.WallConfig
+import me.yourschool.wall.inbox.InboxClient
+import me.yourschool.wall.processor.ManualPublish
 import me.yourschool.wall.util.Log
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
@@ -41,10 +43,8 @@ class PollScheduler(
         if (running) return
         running = true
         // 1) poll pending every 2 minutes
-        pollTask = executor.scheduleWithFixedDelay(
-            { safe { pollTick() } }, 30,
-            WallConfig.pollIntervalSec.toLong(), TimeUnit.SECONDS
-        )
+        // Poll loop: nothing to fetch (inbox is fed live by MsgIntake); just log depth.
+        pollTask = executor.scheduleWithFixedDelay({ safe { pollTick() } }, 30, 60, TimeUnit.SECONDS)
         // 2) publish loop, randomized interval
         publishTask = executor.schedule({ safe { publishTick() } }, 5, TimeUnit.SECONDS)
         Log.i("[PollScheduler] Started")
@@ -64,17 +64,23 @@ class PollScheduler(
     private fun pollTick() {
         if (!running) return
         resetDayIfNeeded()
-        if (pausedForCookie || System.currentTimeMillis() < backoffUntil) return
-        processor.refreshPendingFromSource()
+        // Inbox depth is now driven by MsgIntake (private chat); publishTick drains it.
+        val depth = me.yourschool.wall.inbox.InboxClient.countPending(app)
+        if (depth > 0) Log.d("[PollScheduler] inbox pending=$depth")
     }
 
     private fun publishTick() {
         if (!running) return
         resetDayIfNeeded()
 
-        // Manual mode: don't auto-publish; still keep polling so the queue is fresh.
+        // Manual mode: don't auto-publish, but still honor explicit UI/chat requests.
         if (!WallConfig.autoPublish) {
-            scheduleNext(30); return
+            if (ManualPublish.hasPending() ||
+                InboxClient.takePublishRequests(app).also { it.forEach { id -> ManualPublish.trigger(id) } }.isNotEmpty()) {
+                // fall through to process
+            } else {
+                scheduleNext(30); return
+            }
         }
 
         // Quota
