@@ -82,14 +82,13 @@ class SubmissionProcessor(
         // Download any remote images
         val localImages = s.imagePaths.mapNotNull { ensureLocal(it) }
 
-        // 1. Compliance (text + identity + cooldown + image review)
+        // 1. Compliance (text + cooldown + image review) — identity binding not enforced
         val bitmapForReview: Bitmap? = localImages.firstOrNull()?.let {
             BitmapFactory.decodeFile(it)
         }
         val deny = ComplianceGate.allow(
             content = s.content,
-            submitterKey = s.submitter.ifBlank { s.studentIdHash },
-            studentIdHash = s.studentIdHash,
+            submitterKey = s.submitter.ifBlank { s.id },
             bitmap = bitmapForReview,
             path = localImages.firstOrNull()?.let(::File)
         )

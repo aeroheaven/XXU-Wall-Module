@@ -32,7 +32,7 @@ interface SourceApi {
  * @param content       Text body
  * @param imagePaths    Pre-supplied image file paths (already downloaded)
  * @param submitter     Submitter handle / nickname
- * @param studentIdHash Hashed student ID for identity binding (never the raw value)
+ * @param studentIdHash Optional passive provenance only (NOT enforced / does NOT gate publish)
  * @param submittedAtMs Unix millis
  */
 data class Submission(
