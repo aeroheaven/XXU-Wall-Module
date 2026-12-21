@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<style>
+  body {
+    margin: 0;
+    padding: 36px;
+    background: linear-gradient(135deg,#fef8f1,#f6e8d6);
+    font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    color: #333;
+    border-radius: 18px;
+  }
+  .title { font-size: 22px; font-weight: bold; color: #b85d1f; }
+  .meta  { font-size: 13px; color: #888; margin-top: 6px; }
+  .body  { font-size: 17px; line-height: 1.7; margin-top: 18px; }
+  .serial { font-size: 13px; color: #b85d1f; margin-top: 18px; text-align: right; }
+</style>
+</head>
+<body>
+  <div class="title">{{title}}</div>
+  <div class="meta">投稿时间：{{time}} · 分类：{{category}}</div>
+  <div class="body">{{content}}</div>
+  <div class="serial">{{serial}}</div>
+</body>
+</html>
