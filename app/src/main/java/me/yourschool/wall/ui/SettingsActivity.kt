@@ -34,15 +34,17 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var swStranger: MaterialSwitch
     private lateinit var swAuto: MaterialSwitch
     private lateinit var spUgc: Spinner
-    private lateinit var etCategory: TextInputEditText
-    private lateinit var etKeyword: TextInputEditText
-    private lateinit var etMin: TextInputEditText
-    private lateinit var etMax: TextInputEditText
-    private lateinit var etDaily: TextInputEditText
-    private lateinit var etCooldown: TextInputEditText
-    private lateinit var etWatermark: TextInputEditText
-    private lateinit var etWords: TextInputEditText
-    private lateinit var etRetention: TextInputEditText
+
+    // We hold the OUTER TextInputLayout (safe to addView); read text via .editText.
+    private lateinit var tilCategory: TextInputLayout
+    private lateinit var tilKeyword: TextInputLayout
+    private lateinit var tilMin: TextInputLayout
+    private lateinit var tilMax: TextInputLayout
+    private lateinit var tilDaily: TextInputLayout
+    private lateinit var tilCooldown: TextInputLayout
+    private lateinit var tilWatermark: TextInputLayout
+    private lateinit var tilWords: TextInputLayout
+    private lateinit var tilRetention: TextInputLayout
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -69,18 +71,18 @@ class SettingsActivity : AppCompatActivity() {
         col.addView(divider())
 
         col.addView(sectionTitle("投稿接收（QQ 私聊）"))
-        swIntake = switch("启用私聊投稿接收", WallConfig.intakeEnabled); col.addView(swIntake)
-        swStranger = switch("允许非好友投稿（默认仅好友）", WallConfig.intakeAllowStranger); col.addView(swStranger)
-        swAuto = switch("自动发布（关闭=仅入收件箱，人工点发布）", WallConfig.autoPublish); col.addView(swAuto)
-        etCategory = text("默认分类（单号前缀）", WallConfig.intakeDefaultCategory, false); col.addView(etCategory.parent as android.view.View)
-        etKeyword = text("投稿触发词（可空，如“投稿”）", WallConfig.intakeKeyword, false); col.addView(etKeyword.parent as android.view.View)
+        col.addView(switch("启用私聊投稿接收", WallConfig.intakeEnabled).also { swIntake = it })
+        col.addView(switch("允许非好友投稿（默认仅好友）", WallConfig.intakeAllowStranger).also { swStranger = it })
+        col.addView(switch("自动发布（关闭=仅入收件箱，人工点发布）", WallConfig.autoPublish).also { swAuto = it })
+        col.addView(field("默认分类（单号前缀）", WallConfig.intakeDefaultCategory, false).also { tilCategory = it })
+        col.addView(field("投稿触发词（可空，如“投稿”）", WallConfig.intakeKeyword, false).also { tilKeyword = it })
         col.addView(divider())
 
         col.addView(sectionTitle("发布节奏"))
-        etMin = text("随机间隔-最小(秒)", WallConfig.publishIntervalMinSec.toString(), true); col.addView(etMin.parent as android.view.View)
-        etMax = text("随机间隔-最大(秒)", WallConfig.publishIntervalMaxSec.toString(), true); col.addView(etMax.parent as android.view.View)
-        etDaily = text("每日上限", WallConfig.dailyLimit.toString(), true); col.addView(etDaily.parent as android.view.View)
-        etCooldown = text("同投稿人冷却(秒)", WallConfig.cooldownSec.toString(), true); col.addView(etCooldown.parent as android.view.View)
+        col.addView(field("随机间隔-最小(秒)", WallConfig.publishIntervalMinSec.toString(), true).also { tilMin = it })
+        col.addView(field("随机间隔-最大(秒)", WallConfig.publishIntervalMaxSec.toString(), true).also { tilMax = it })
+        col.addView(field("每日上限", WallConfig.dailyLimit.toString(), true).also { tilDaily = it })
+        col.addView(field("同投稿人冷却(秒)", WallConfig.cooldownSec.toString(), true).also { tilCooldown = it })
         col.addView(divider())
 
         col.addView(sectionTitle("说说与成图"))
@@ -89,10 +91,10 @@ class SettingsActivity : AppCompatActivity() {
                 com.google.android.material.R.layout.support_simple_spinner_dropdown_item, ugcLabels)
             setSelection(ugcValues.indexOf(WallConfig.ugcRight).coerceAtLeast(0))
         }
-        col.addView(spUgc, lp())
-        etWatermark = text("墙标识 / 水印文字", WallConfig.watermarkText, false); col.addView(etWatermark.parent as android.view.View)
-        etWords = text("敏感词文件路径（每行一词）", WallConfig.sensitiveWordsPath, false); col.addView(etWords.parent as android.view.View)
-        etRetention = text("台账保留天数（≥180）", WallConfig.archiveRetentionDays.toString(), true); col.addView(etRetention.parent as android.view.View)
+        col.addView(spUgc, lp(4))
+        col.addView(field("墙标识 / 水印文字", WallConfig.watermarkText, false).also { tilWatermark = it })
+        col.addView(field("敏感词文件路径（每行一词）", WallConfig.sensitiveWordsPath, false).also { tilWords = it })
+        col.addView(field("台账保留天数（≥180）", WallConfig.archiveRetentionDays.toString(), true).also { tilRetention = it })
 
         col.addView(button("保存配置", filled = true) { save() })
         col.addView(button("恢复默认") { resetDefaults() })
@@ -101,34 +103,39 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun save() {
-        val min = num(etMin, 40); val max = num(etMax, 120)
+        val min = int(tilMin, 40); val max = int(tilMax, 120)
         if (min > max) { snackbar("最小间隔不能大于最大间隔"); return }
         WallConfig.save(WallConfig.KEY_INTAKE_ENABLED, swIntake.isChecked)
         WallConfig.save(WallConfig.KEY_INTAKE_ALLOW_STRANGER, swStranger.isChecked)
         WallConfig.save(WallConfig.KEY_AUTO_PUBLISH, swAuto.isChecked)
-        WallConfig.save(WallConfig.KEY_INTAKE_CATEGORY, str(etCategory, "树洞"))
-        WallConfig.save(WallConfig.KEY_INTAKE_KEYWORD, str(etKeyword, ""))
+        WallConfig.save(WallConfig.KEY_INTAKE_CATEGORY, text(tilCategory, "树洞"))
+        WallConfig.save(WallConfig.KEY_INTAKE_KEYWORD, text(tilKeyword, ""))
         WallConfig.save(WallConfig.KEY_PUBLISH_INTERVAL_MIN, min)
         WallConfig.save(WallConfig.KEY_PUBLISH_INTERVAL_MAX, max)
-        WallConfig.save(WallConfig.KEY_DAILY_LIMIT, num(etDaily, 50))
-        WallConfig.save(WallConfig.KEY_COOLDOWN_SEC, num(etCooldown, 60))
+        WallConfig.save(WallConfig.KEY_DAILY_LIMIT, int(tilDaily, 50))
+        WallConfig.save(WallConfig.KEY_COOLDOWN_SEC, int(tilCooldown, 60))
         WallConfig.save(WallConfig.KEY_UGC_RIGHT, ugcValues[spUgc.selectedItemPosition.coerceIn(0, ugcValues.lastIndex)])
-        WallConfig.save(WallConfig.KEY_WATERMARK_TEXT, str(etWatermark, "XX大学万能墙"))
-        WallConfig.save(WallConfig.KEY_SENSITIVE_WORDS_PATH, str(etWords, ""))
-        WallConfig.save(WallConfig.KEY_ARCHIVE_RETENTION_DAYS, num(etRetention, 180))
+        WallConfig.save(WallConfig.KEY_WATERMARK_TEXT, text(tilWatermark, "XX大学万能墙"))
+        WallConfig.save(WallConfig.KEY_SENSITIVE_WORDS_PATH, text(tilWords, ""))
+        WallConfig.save(WallConfig.KEY_ARCHIVE_RETENTION_DAYS, int(tilRetention, 180))
         snackbar("已保存")
     }
 
     private fun resetDefaults() {
         swIntake.isChecked = true; swStranger.isChecked = false; swAuto.isChecked = false
-        etCategory.setText("树洞"); etKeyword.setText("")
-        etMin.setText("40"); etMax.setText("120"); etDaily.setText("50"); etCooldown.setText("60")
-        spUgc.setSelection(0); etWatermark.setText("XX大学万能墙"); etWords.setText(""); etRetention.setText("180")
+        tilCategory.editText?.setText("树洞"); tilKeyword.editText?.setText("")
+        tilMin.editText?.setText("40"); tilMax.editText?.setText("120")
+        tilDaily.editText?.setText("50"); tilCooldown.editText?.setText("60")
+        spUgc.setSelection(0)
+        tilWatermark.editText?.setText("XX大学万能墙"); tilWords.editText?.setText("")
+        tilRetention.editText?.setText("180")
         snackbar("已填回默认，记得保存")
     }
 
     // ── builders ──
-    private fun lp() = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4) }
+    private fun lp(topDp: Int) = LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(topDp) }
+
     private fun sectionTitle(t: String) = TextView(this).apply {
         text = t; setTextColor(getColor(R.color.wall_primary)); setTypeface(typeface, Typeface.BOLD)
         setPadding(dp(4), dp(18), dp(4), dp(6))
@@ -137,31 +144,31 @@ class SettingsActivity : AppCompatActivity() {
         text = t; setTextColor(getColor(android.R.color.darker_gray)); textSize = 12f; setPadding(dp(4), dp(10), dp(4), dp(10))
     }
     private fun divider() = MaterialDivider(this).apply {
-        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8); bottomMargin = dp(4) }
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            .apply { topMargin = dp(8); bottomMargin = dp(4) }
     }
     private fun switch(t: String, c: Boolean) = MaterialSwitch(this).apply {
         text = t; isChecked = c; setPadding(dp(4), dp(14), dp(4), dp(14))
     }
     private fun button(t: String, filled: Boolean = false, onClick: () -> Unit) = MaterialButton(this).apply {
-        if (!filled) {
-            // outlined variant without relying on a non-existent isFilled property
-            setTextColor(context.getColor(me.yourschool.wall.R.color.wall_primary))
-        }
+        if (!filled) setTextColor(context.getColor(R.color.wall_primary))
         text = t
-        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) }
+        layoutParams = lp(10)
         setOnClickListener { onClick() }
     }
-    /** Returns the inner TextInputEditText; its .parent is the TextInputLayout to add. */
-    private fun text(label: String, value: String, numeric: Boolean): TextInputEditText {
-        val layout = TextInputLayout(this).apply { this.hint = label }
-        val et = TextInputEditText(layout.context).apply {
-            setText(value)
-            if (numeric) inputType = InputType.TYPE_CLASS_NUMBER
-        }
+
+    /** Builds and returns the TextInputLayout (outer view — safe to addView). */
+    private fun field(label: String, value: String, numeric: Boolean): TextInputLayout {
+        val layout = TextInputLayout(this)
+        layout.hint = label
+        val et = TextInputEditText(layout.context)
+        et.setText(value)
+        if (numeric) et.inputType = InputType.TYPE_CLASS_NUMBER
         layout.addView(et)
-        return et
+        return layout
     }
-    private fun str(et: TextInputEditText, def: String) = et.text?.toString()?.trim() ?: def
-    private fun num(et: TextInputEditText, def: Int) = et.text?.toString()?.toIntOrNull() ?: def
+
+    private fun text(l: TextInputLayout, def: String) = l.editText?.text?.toString()?.trim() ?: def
+    private fun int(l: TextInputLayout, def: Int) = l.editText?.text?.toString()?.toIntOrNull() ?: def
     private fun snackbar(s: String) = Snackbar.make(findViewById(android.R.id.content), s, Snackbar.LENGTH_SHORT).show()
 }
