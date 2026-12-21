@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Static Xposed scope: LSPosed reads this array (via meta-data xposedscope)
+         and pre-selects QQ as the recommended injection target. -->
+    <string-array name="xposed_scope" translatable="false">
+        <item>com.tencent.mobileqq</item>
+    </string-array>
+</resources>

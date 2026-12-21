@@ -41,7 +41,10 @@ class PollScheduler(
         if (running) return
         running = true
         // 1) poll pending every 2 minutes
-        pollTask = executor.scheduleWithFixedDelay({ safe { pollTick() } }, 30, 120, TimeUnit.SECONDS)
+        pollTask = executor.scheduleWithFixedDelay(
+            { safe { pollTick() } }, 30,
+            WallConfig.pollIntervalSec.toLong(), TimeUnit.SECONDS
+        )
         // 2) publish loop, randomized interval
         publishTask = executor.schedule({ safe { publishTick() } }, 5, TimeUnit.SECONDS)
         Log.i("[PollScheduler] Started")
@@ -68,6 +71,11 @@ class PollScheduler(
     private fun publishTick() {
         if (!running) return
         resetDayIfNeeded()
+
+        // Manual mode: don't auto-publish; still keep polling so the queue is fresh.
+        if (!WallConfig.autoPublish) {
+            scheduleNext(30); return
+        }
 
         // Quota
         if (publishedToday >= WallConfig.dailyLimit) {

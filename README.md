@@ -27,6 +27,16 @@ QQ 进程 (com.tencent.mobileqq)
 
 ## 安装方式
 
+### 模块设置界面
+
+安装 APK 后桌面有「XXU Wall」图标，打开即设置界面，可配置：投稿接口地址、轮询间隔、随机发布间隔、每日上限、同投稿人冷却、说说可见范围、自动发布开关、**图像审核后端（模式 off/local/remote/both、接口地址、超时、fail-open/closed）**、水印文字、敏感词文件、台账保留天数。
+
+设置写入模块自身 MMKV，注入到 QQ 的进程通过 **ContentProvider（authority `me.yourschool.wall.config`）跨进程读取**（QQ 与模块不同 UID，无法直接读模块私有目录）。改完配置需 QQ 进程重新读取（重启 QQ 或等下次轮询）。
+
+### 注入作用域
+
+清单已静态声明 `xposedscope = [com.tencent.mobileqq]`，LSPosed 安装后会推荐仅勾选 QQ。
+
 ### 方式一：LSPosed (需 Root)
 
 1. 安装模块 APK

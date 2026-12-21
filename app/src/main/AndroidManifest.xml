@@ -2,20 +2,51 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <application
+        android:name=".App"
         android:allowBackup="false"
         android:label="@string/app_name"
-        android:supportsRtl="true">
+        android:supportsRtl="true"
+        android:theme="@style/Theme.Wall">
 
-        <!-- Xposed module metadata -->
+        <!-- Xposed / LSPosed module metadata -->
         <meta-data
             android:name="xposedmodule"
             android:value="true" />
         <meta-data
             android:name="xposeddescription"
-            android:value="XX大学万能墙 - QQ空间自动投稿模块" />
+            android:value="@string/module_description" />
         <meta-data
             android:name="xposedminversion"
             android:value="82" />
+        <!-- Static (recommended) scope declaration: LSPosed pre-checks these packages.
+             This module ONLY targets QQ. -->
+        <meta-data
+            android:name="xposedscope"
+            android:resource="@array/xposed_scope" />
+
+        <!-- Settings / launcher activity -->
+        <activity
+            android:name=".ui.SettingsActivity"
+            android:exported="true"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- LSPosed discovers this as the module settings entry -->
+            <intent-filter>
+                <action android:name="org.lsposed.action.CONFIGURE_MODULE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <!-- Cross-process config store so the injected QQ process can read
+             settings written by this module's own UI. -->
+        <provider
+            android:name=".config.ConfigProvider"
+            android:authorities="me.yourschool.wall.config"
+            android:exported="true"
+            android:grantUriPermissions="false" />
 
     </application>
 

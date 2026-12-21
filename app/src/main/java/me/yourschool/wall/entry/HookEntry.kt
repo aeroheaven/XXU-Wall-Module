@@ -95,6 +95,14 @@ class HookEntry : IXposedHookLoadPackage {
 
         runCatching {
             WallConfig.init(app)
+            // Load the sensitive-word list if the operator configured a path.
+            if (WallConfig.sensitiveWordsPath.isNotBlank()) {
+                runCatching {
+                    me.yourschool.wall.compliance.ComplianceGate.loadSensitiveWords(
+                        java.io.File(WallConfig.sensitiveWordsPath)
+                    )
+                }.onFailure { Log.w("[Init] sensitive word load failed: ${it.message}") }
+            }
 
             // Initialize cookie manager (depends on TicketManager being ready)
             cookieManager = CookieManager(app)
