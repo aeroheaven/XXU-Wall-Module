@@ -64,6 +64,19 @@ cd XXU-Wall-Module
 
 环境要求: JDK 17+, Android SDK 34
 
+## 签名说明（固定身份）
+
+本仓库**提交了一个固定的 debug 密钥** `app/debug.keystore`（别名 `androiddebugkey`，口令均为 `android`，有效期到 2056）。
+
+- `assembleDebug` 始终用它 → **任何机器 / CI 构建出来的包签名身份都相同**，可直接覆盖安装、LSPatch 能稳定识别模块。
+- `assembleRelease` 默认也回落到这把固定密钥；若你在仓库配了 Secrets，则改用维护者正式密钥：
+  - `WALL_RELEASE_KEYSTORE_B64`（keystore 的 base64）
+  - `WALL_RELEASE_STORE_PASSWORD` / `WALL_RELEASE_KEY_ALIAS` / `WALL_RELEASE_KEY_PASSWORD`
+- 固定调试证书 SHA-256 指纹（可在 LSPatch/系统里核对模块身份）：
+  `7A:9D:9B:72:19:A6:1A:B5:28:EA:EB:36:1B:97:6D:1E:69:F6:67:AB:53:A5:3A:BB:1D:AC:B3:A2:B8:96:D8:E8`
+
+> 说明：开源仓库里公开的这把 key 仅用于「可复现的调试签名」，不是隐私密钥。要对外的正式版，请另生成私有 keystore 并只放在 CI Secrets（切勿提交进仓库）。
+
 ## 日志
 
 ```bash
