@@ -30,6 +30,9 @@ import me.yourschool.wall.config.WallConfig
 import me.yourschool.wall.inbox.Inbox
 import me.yourschool.wall.inbox.InboxClient
 import me.yourschool.wall.inbox.Submission
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 
 /**
  * KernelSU / Material-3 style shell: black background, big title, a status-tile row
@@ -103,13 +106,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ─────────────────────────── HOME ───────────────────────────
+    // Live status refs (updated by an async GET to the QQ-process debug server).
+    private var cardActive: MaterialCardView? = null
+    private var tvActiveTitle: TextView? = null
+    private var tvActiveSub: TextView? = null
+    private var ivActive: ImageView? = null
+    private var tvEnqueued: TextView? = null
+    private var tvXposed: TextView? = null
+    private var tvCookie: TextView? = null
+    private var tvUin: TextView? = null
+
     private fun buildHome(): View {
-        val diag = InboxClient.readDiag(this)
-        val active = diag.contains("监听注册: ✓")
         val pending = InboxClient.countPending(this)
-        val enqueued = Regex("入队:\\s*(\\d+)").find(diag)?.groupValues?.get(1) ?: "0"
-        val selfUin = Regex("selfUin:\\s*(\\d+)").find(diag)?.groupValues?.get(1) ?: "未就绪"
-        val recv = Regex("onRecvMsg (\\d+)").find(diag)?.groupValues?.get(1) ?: "0"
 
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -125,13 +133,13 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = lp(0)
         }
-        tiles.addView(activeTile(active, selfUin), lpW(0, 1.2f, dp(6)))
+        tiles.addView(activeTile(), lpW(0, 1.2f, dp(6)))
         val stats = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = lpW(0, 1f, 0)
         }
         stats.addView(statTile("待处理投稿", pending.toString()))
-        stats.addView(statTile("累计入队 / 收私聊", "$enqueued / $recv", top = true))
+        stats.addView(statTileValue("累计入队 / 收私聊", "… / …").also { tvEnqueued = it.value }, top = true)
         tiles.addView(stats)
         col.addView(tiles)
 
@@ -141,7 +149,9 @@ class MainActivity : AppCompatActivity() {
             addView(column(this@MainActivity).apply {
                 addView(infoRow("模块版本", versionName()))
                 addView(infoRow("QQ 版本", qqVersion()))
-                addView(infoRow("Xposed 框架", if (active) "已注入 (LSPosed/LSPatch)" else "未检测到注入"))
+                addView(infoRowLive("Xposed 框架", "检测中…") { tvXposed = it })
+                addView(infoRowLive("空间 Cookie", "检测中…") { tvCookie = it })
+                addView(infoRowLive("当前 UIN", "—") { tvUin = it })
                 addView(infoRow("设备型号", "${Build.MANUFACTURER} ${Build.MODEL}", last = true))
             })
         })
@@ -152,44 +162,104 @@ class MainActivity : AppCompatActivity() {
             addView(column(this@MainActivity).apply {
                 addView(actionRow("收件箱", "审核投稿 / 手动发布") { bottomNav.selectedItemId = R.id.nav_inbox })
                 addView(actionRow("投稿设置", "接收 / 节奏 / 成图 / 水印") { bottomNav.selectedItemId = R.id.nav_settings })
-                addView(actionRow("调试端口", "本机 HTTP：127.0.0.1:${WallConfig.debugPort}") { openDebug() })
+                addView(actionRow("调试端口", "HTTP：本机 & 局域网 :${WallConfig.debugPort}") { openDebug() })
                 addView(actionRow("关于", "项目说明与开源信息", chevron = false) { bottomNav.selectedItemId = R.id.nav_about })
             })
         })
 
-        if (diag.isNotBlank()) {
-            col.addView(sectionTitle("投稿诊断（来自 QQ 进程）"))
-            col.addView(card().apply {
-                addView(TextView(this@MainActivity).apply {
-                    text = diag; textSize = 13f; setTextColor(color(R.color.wall_text_secondary))
-                    typeface = android.graphics.Typeface.MONOSPACE
-                })
-            })
-        }
+        loadDebugStatus()
         return scroll(col)
     }
 
-    private fun activeTile(active: Boolean, selfUin: String): MaterialCardView {
-        val c = card(fill = if (active) color(R.color.wall_ok_bg) else color(R.color.wall_surface_variant))
-        val fg = if (active) color(R.color.wall_ok_fg) else color(R.color.wall_warn_fg)
+    private fun activeTile(): MaterialCardView {
+        val c = card(fill = color(R.color.wall_surface_variant))
+        cardActive = c
+        val fg = color(R.color.wall_text_secondary)
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         box.addView(TextView(this).apply {
-            text = if (active) "已激活" else "未激活"
-            textSize = 22f; setTextColor(fg); setTypeface(typeface, Typeface.BOLD)
+            text = "检测中…"; textSize = 22f; setTextColor(fg); setTypeface(typeface, Typeface.BOLD)
+            tvActiveTitle = this
         })
         box.addView(TextView(this).apply {
-            text = if (active) "投稿监听运行中\nUIN: $selfUin" else "QQ 未就绪或未注入\n请检查模块开关/作用域"
-            textSize = 13f; setTextColor(fg); setPadding(0, dp(6), 0, 0)
+            text = "正在读取注入状态…"; textSize = 13f; setTextColor(fg); setPadding(0, dp(6), 0, 0)
+            tvActiveSub = this
         })
         box.addView(ImageView(this).apply {
-            setImageResource(if (active) R.drawable.ic_check else R.drawable.ic_about)
+            setImageResource(R.drawable.ic_about)
             layoutParams = LinearLayout.LayoutParams(dp(56), dp(56)).apply { topMargin = dp(14); gravity = Gravity.END }
+            ivActive = this
         })
         c.addView(box)
         return c
     }
 
+    /** Async GET the QQ-process debug /status and paint the tiles with the truth. */
+    private fun loadDebugStatus() {
+        val port = WallConfig.debugPort
+        Thread {
+            val body = httpGet("http://127.0.0.1:$port/status")
+            runOnUiThread { applyDebugStatus(body) }
+        }.also { it.isDaemon = true }.start()
+    }
+
+    private fun applyDebugStatus(json: String?) {
+        val o = runCatching { if (json.isNullOrBlank()) null else JSONObject(json) }.getOrNull()
+        if (o == null) {
+            tvActiveTitle?.text = "未激活"
+            tvActiveSub?.text = "读不到 QQ 进程调试端口\n请确认已装 v0.7.9 并重启 QQ、调试端口已开"
+            tvXposed?.text = "未检测到注入"
+            return
+        }
+        val injected = o.optBoolean("intakeRegistered") || o.optBoolean("isReady")
+        val cookieOk = o.optBoolean("cookieInit") && o.optInt("pSkeyLen") > 0
+        val selfUin = o.optString("cookieUin").ifBlank { o.optString("selfUin") }
+
+        val c = cardActive
+        if (injected) {
+            c?.setCardBackgroundColor(color(R.color.wall_ok_bg))
+            tvActiveTitle?.setTextColor(color(R.color.wall_ok_fg))
+            tvActiveSub?.setTextColor(color(R.color.wall_ok_fg))
+            tvActiveTitle?.text = "已激活"
+            tvActiveSub?.text = "投稿监听运行中\nUIN: ${selfUin.ifBlank { "—" }}"
+            ivActive?.setImageResource(R.drawable.ic_check)
+        } else {
+            c?.setCardBackgroundColor(color(R.color.wall_warn_bg))
+            tvActiveTitle?.setTextColor(color(R.color.wall_warn_fg))
+            tvActiveSub?.setTextColor(color(R.color.wall_warn_fg))
+            tvActiveTitle?.text = "未激活"
+            tvActiveSub?.text = "QQ 未就绪或未注入\n请检查模块开关 / 作用域"
+            ivActive?.setImageResource(R.drawable.ic_about)
+        }
+        tvEnqueued?.text = "${o.optInt("enqueued")} / ${o.optInt("recvCallbacks")}"
+        tvXposed?.text = if (injected) "已注入 (LSPosed/LSPatch)" else "未检测到注入"
+        tvCookie?.text = when {
+            cookieOk -> "就绪 (p_skey ✓)"
+            o.optBoolean("cookieInit") -> "已初始化，p_skey 待获取"
+            else -> "未就绪"
+        }
+        tvUin?.text = selfUin.ifBlank { "—" }
+    }
+
+    private fun httpGet(url: String): String? = runCatching {
+        val conn = URL(url).openConnection() as HttpURLConnection
+        conn.connectTimeout = 2500; conn.readTimeout = 2500
+        conn.requestMethod = "GET"
+        conn.inputStream.bufferedReader().use { it.readText() }
+    }.getOrNull()
+
     private fun statTile(label: String, value: String, top: Boolean = false): MaterialCardView {
+        return statTileCard(label, value, top)
+    }
+
+    private class StatHolder(val card: MaterialCardView, val value: TextView)
+
+    private fun statTileValue(label: String, value: String, top: Boolean = false): StatHolder {
+        val c = statTileCard(label, value, top)
+        val tv = (c.getChildAt(0) as LinearLayout).getChildAt(1) as TextView
+        return StatHolder(c, tv)
+    }
+
+    private fun statTileCard(label: String, value: String, top: Boolean): MaterialCardView {
         val c = card()
         c.layoutParams = lpW(-1, 0f, if (top) dp(12) else 0)
         c.addView(column(this).apply {
@@ -202,6 +272,23 @@ class MainActivity : AppCompatActivity() {
             })
         })
         return c
+    }
+
+    /** infoRow that hands back the VALUE TextView so it can be updated live. */
+    private fun infoRowLive(title: String, value: String, assign: (TextView) -> Unit): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(10), 0, dp(10))
+        }
+        row.addView(TextView(this).apply {
+            text = title; textSize = 13f; setTextColor(color(R.color.wall_text_secondary))
+        })
+        val tv = TextView(this).apply {
+            text = value; textSize = 16f; setTextColor(color(R.color.wall_text_primary)); setPadding(0, dp(2), 0, 0)
+        }
+        row.addView(tv)
+        assign(tv)
+        return row
     }
 
     private fun openDebug() {
