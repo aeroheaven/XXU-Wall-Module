@@ -50,6 +50,8 @@ class ConfigProvider : ContentProvider() {
                 WallConfig.KEY_AUTO_PUBLISH -> mmkv.decodeBool(key, false).toString()
                 WallConfig.KEY_INTAKE_ENABLED -> mmkv.decodeBool(key, true).toString()
                 WallConfig.KEY_INTAKE_ALLOW_STRANGER -> mmkv.decodeBool(key, false).toString()
+                WallConfig.KEY_DEBUG_ENABLED -> mmkv.decodeBool(key, true).toString()
+                WallConfig.KEY_DEBUG_PORT -> mmkv.decodeInt(key, 47823).toString()
                 else -> ""
             } ?: ""
             cursor.addRow(arrayOf(key, value))

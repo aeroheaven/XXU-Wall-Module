@@ -8,28 +8,33 @@ import me.yourschool.wall.util.Log
 import java.lang.reflect.InvocationHandler
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
+import java.util.concurrent.ConcurrentLinkedDeque
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Receives QQ PRIVATE messages (someone DMs the wall account) and enqueues them as
  * submissions — the in-app replacement for an external HTTP source.
  *
- * === Symbols VERIFIED against QQ NT 9.3.95 (jadx + dex string analysis) ===
- *   com.tencent.qqnt.kernel.api.IKernelService             getMsgService()
- *   com.tencent.qqnt.kernel.nativeinterface.IKernelMsgService   addMsgListener(IKernelMsgListener)
+ * === Symbols VERIFIED against QQ NT 9.3.95 (jadx of classes.dex/classes3.dex) ===
+ *   com.tencent.qqnt.kernel.api.IKernelService            getMsgService()
+ *   com.tencent.qqnt.kernel.nativeinterface.IKernelMsgService  addMsgListener(IKernelMsgListener)
  *   com.tencent.qqnt.kernel.nativeinterface.IKernelMsgListener
- *       -> onRecvMsg(ArrayList<Message>)   // real incoming-message callback (9.3.95)
- *       -> onContactUnreadCntUpdate / onNtMsgSyncStart / onNtMsgSyncEnd / onMsgBoxChanged / onLineDev
- *   Message: getChatType():int  getSenderUin():long  getSenderUid():String  getElements():List
+ *       onRecvMsg(ArrayList<MsgRecord>)   // the real incoming-message callback
+ *   com.tencent.qqnt.kernel.nativeinterface.MsgRecord
+ *       getChatType():int  getSenderUin():long  getSenderUid():String
+ *       getPeerUid():String  getElements():ArrayList<MsgElement>  getMsgId():long
+ *   com.tencent.qqnt.kernel.nativeinterface.MsgElement
+ *       getElementType():int  getTextElement():TextElement  getPicElement():PicElement
+ *   com.tencent.qqnt.kernel.nativeinterface.TextElement
+ *       getContent():String          // <-- the text (there is NO getText())
+ *   com.tencent.qqnt.kernel.nativeinterface.PicElement
+ *       getSourcePath():String  getOriginImageUrl():String  getThumbPath():HashMap<Int,String>
  *
- * Service acquisition (verified call-sites in 9.3.95):
- *   MobileQQ.getRuntime()/peekAppRuntime()
- *     .getRuntimeService(IKernelService.class, "")  .getMsgService()
+ * Acquisition: MobileQQ.getRuntime()/peekAppRuntime()
+ *   .getRuntimeService(IKernelService.class, "").getMsgService()
  *
- * Callback dispatch is name-agnostic: ANY listener method whose argument is a List
- * of message-like objects is processed, so it survives obfuscation/version drift.
- * Every step is recorded in [IntakeDiag] and surfaced in the Inbox UI header so a
- * silent "no reaction" is self-explanatory.
+ * Live diagnostics are recorded in [IntakeDiag] and recent MsgRecords are kept in a
+ * small ring buffer ([captured]) so the HTTP debug server can deep-dump their shape.
  */
 class MsgIntake(app: Application) : BaseFunction(app) {
 
@@ -39,11 +44,29 @@ class MsgIntake(app: Application) : BaseFunction(app) {
     private var listenerProxy: Any? = null
     @Volatile private var selfUin: Long = 0L
 
+    /** Ring buffer of recent message records (raw object + parsed summary) for /raw. */
+    private val captured = ConcurrentLinkedDeque<Captured>()
+    private val capMax = 25
+
     companion object {
         private const val CHAT_TYPE_C2C = 1        // 1 = C2C (private) in NT kernel
         private val CMD_DONE = setOf("发布", "发", "publish", "go")
         private val CMD_CANCEL = setOf("取消", "cancel", "重写")
     }
+
+    data class Captured(
+        val method: String,
+        val chatType: Int,
+        val senderUin: Long,
+        val senderUid: String,
+        val peerUid: String,
+        val text: String,
+        val pics: List<String>,
+        val drop: String,
+        val enqueued: Boolean,
+        val atMs: Long,
+        val raw: Any?
+    )
 
     override fun init() {
         if (!WallConfig.intakeEnabled) {
@@ -84,6 +107,7 @@ class MsgIntake(app: Application) : BaseFunction(app) {
         listenerProxy = Proxy.newProxyInstance(listenerClass.classLoader, arrayOf(listenerClass), Handler())
         addMethod.invoke(msgService, listenerProxy)
         MsgIntakeHolder.msgService = msgService
+        MsgIntakeHolder.intake = this
         IntakeDiag.registered = true
         IntakeDiag.lastDrop = ""
 
@@ -91,17 +115,8 @@ class MsgIntake(app: Application) : BaseFunction(app) {
         pushDiag()
     }
 
-    private var lastDiagPush = 0L
-    private fun pushDiag() {
-        val now = System.currentTimeMillis()
-        if (now - lastDiagPush < 400) return  // throttle IPC
-        lastDiagPush = now
-        runCatching { InboxClient.pushDiag(app, IntakeDiag.summary()) }
-    }
-
     // ── service acquisition (verified 9.3.95 call-sites) ──
     private fun acquireMsgService(cl: ClassLoader): Any? {
-        // A) MobileQQ → AppRuntime.getRuntimeService(IKernelService.class, "") → getMsgService()
         runCatching {
             val mobileQQ = Class.forName("mqq.app.MobileQQ", true, cl)
             val inst = runCatching { mobileQQ.getMethod("getMobileQQ").invoke(null) }
@@ -118,8 +133,6 @@ class MsgIntake(app: Application) : BaseFunction(app) {
             val ms = callGetMsgService(kernel)
             if (ms != null) return ms
         }
-
-        // B) QRoute.api(IKernelService) → getMsgService()
         runCatching {
             val api = Class.forName("com.tencent.mobileqq.qroute.QRoute", true, cl)
                 .getMethod("api", Class::class.java)
@@ -128,8 +141,6 @@ class MsgIntake(app: Application) : BaseFunction(app) {
             val ms = callGetMsgService(kernel)
             if (ms != null) return ms
         }
-
-        // C) global kernel singleton fallback (older builds)
         runCatching {
             val api = Class.forName("com.tencent.mobileqq.qroute.QRoute", true, cl)
                 .getMethod("api", Class::class.java)
@@ -143,23 +154,19 @@ class MsgIntake(app: Application) : BaseFunction(app) {
                 if (ms != null) return ms
             }
         }
-
         return null
     }
 
-    /** runtime.getRuntimeService(IKernelService.class, "") / "all" */
     private fun invokeGetRuntimeService(runtime: Any, cl: ClassLoader): Any? {
         val kernelCls = runCatching {
             Class.forName("com.tencent.qqnt.kernel.api.IKernelService", true, cl)
         }.getOrNull() ?: return null
-
         val m = runtime.javaClass.methods.firstOrNull {
             it.name == "getRuntimeService" && it.parameterCount == 2 &&
                 it.parameterTypes[0].isAssignableFrom(kernelCls)
         } ?: runCatching {
             runtime.javaClass.getMethod("getRuntimeService", Class::class.java, String::class.java)
         }.getOrNull() ?: return null
-
         for (process in arrayOf("", "all")) {
             val r = runCatching { m.invoke(runtime, kernelCls, process) }.getOrNull()
             if (r != null) return r
@@ -187,7 +194,7 @@ class MsgIntake(app: Application) : BaseFunction(app) {
         }.getOrDefault(0L)
     }
 
-    // ── listener dispatch (name-agnostic) ──
+    // ── listener dispatch ──
     private inner class Handler : InvocationHandler {
         override fun invoke(proxy: Any, method: Method, args: Array<Any?>?): Any? {
             when {
@@ -200,8 +207,18 @@ class MsgIntake(app: Application) : BaseFunction(app) {
                     IntakeDiag.lastAt = System.currentTimeMillis()
                     val list = args?.firstOrNull { it is List<*> } as? List<*>
                         ?: run { pushDiag(); return null }
+                    // Only treat as messages if it is onRecvMsg, or the list elements
+                    // actually look like MsgRecord (have getElements()). This avoids
+                    // mis-parsing onInputStatusPush / onMsgBoxChanged etc.
+                    val first = list.firstOrNull()
+                    val looksLikeMsg = method.name == "onRecvMsg" ||
+                        (first != null && first.javaClass.methods.any {
+                            it.name == "getElements" && it.parameterCount == 0
+                        })
+                    if (!looksLikeMsg) { pushDiag(); return null }
+                    IntakeDiag.recvCallbacks.incrementAndGet()
                     IntakeDiag.lastListSize = list.size
-                    for (m in list) parseAndEnqueue(m)
+                    for (m in list) parseAndEnqueue(m, method.name)
                     pushDiag()
                 }
             }
@@ -209,123 +226,115 @@ class MsgIntake(app: Application) : BaseFunction(app) {
         }
     }
 
-    private fun parseAndEnqueue(msgObj: Any?) {
+    private fun parseAndEnqueue(msgObj: Any?, method: String) {
         if (msgObj == null || !WallConfig.intakeEnabled) return
+        var drop = ""
+        var enq = false
+        var text = ""
+        var pics = emptyList<String>()
+        var chatType = -1
+        var senderUin = 0L
+        var senderUid = ""
+        var peerUid = ""
         runCatching {
             val mc = msgObj.javaClass
-            fun get(name: String): Any? = runCatching {
-                mc.getMethod(name).invoke(msgObj)
-            }.getOrNull()
+            fun get(name: String): Any? = runCatching { mc.getMethod(name).invoke(msgObj) }.getOrNull()
 
-            val chatType = asInt(get("getChatType")) ?: 0
+            chatType = asInt(get("getChatType")) ?: -1
             IntakeDiag.lastChatType = chatType
-            if (chatType != CHAT_TYPE_C2C) {
-                IntakeDiag.lastDrop = "非私聊 chatType=$chatType（只收 C2C=1）"
-                return
-            }
-
-            val senderUin = asLong(get("getSenderUin")) ?: 0L
+            senderUin = asLong(get("getSenderUin")) ?: 0L
+            senderUid = get("getSenderUid") as? String ?: ""
+            peerUid = get("getPeerUid") as? String ?: ""
             IntakeDiag.lastSender = senderUin.toString()
-            if (selfUin != 0L && senderUin == selfUin) {
-                IntakeDiag.lastDrop = "是自己发的（self=$selfUin），忽略"
-                return
+
+            if (chatType != CHAT_TYPE_C2C) { drop = "非私聊 chatType=$chatType"; return@runCatching }
+            if (selfUin != 0L && senderUin == selfUin) { drop = "自己发的(self=$selfUin)"; return@runCatching }
+            if (!WallConfig.intakeAllowStranger && !isFriend(senderUin, senderUid)) {
+                drop = "非好友且未开允许陌生人 sender=$senderUin"; return@runCatching
             }
 
-            if (!WallConfig.intakeAllowStranger) {
-                if (isFriend(senderUin, get("getSenderUid") as? String).not()) {
-                    IntakeDiag.lastDrop = "非好友且未开『允许陌生人』 sender=$senderUin"
-                    Log.d("[$name] ignored non-friend $senderUin (allowStranger=false)")
-                    return
-                }
-            }
-
-            val elements = get("getElements") as? List<*> ?: run {
-                IntakeDiag.lastDrop = "getElements() 不是 List（字段形状变了）"
-                return
-            }
+            val elements = get("getElements") as? List<*>
+                ?: run { drop = "getElements 不是 List"; return@runCatching }
             val sb = StringBuilder()
-            val pics = ArrayList<String>()
+            val pl = ArrayList<String>()
             for (el in elements) {
                 if (el == null) continue
-                val ec = el.javaClass
-                val text = runCatching {
-                    val te = ec.getMethod("getTextElement").invoke(el)
-                    te?.javaClass?.getMethod("getText")?.invoke(te) as? String
-                }.getOrNull()
-                if (!text.isNullOrBlank()) sb.append(text)
-
-                runCatching {
-                    val pe = ec.getMethod("getPicElement").invoke(el)
-                    if (pe != null) {
-                        val path = pe.javaClass.getMethod("getFilePath").invoke(pe) as? String
-                        if (!path.isNullOrBlank()) pics.add(path)
-                    }
-                }
+                elemText(el)?.let { sb.append(it) }
+                elemPic(el)?.let { pl.add(it) }
             }
+            text = sb.toString().trim()
+            pics = pl
 
-            val content = sb.toString().trim()
-            val low = content.lowercase()
-
-            if (low in CMD_DONE.map { it.lowercase() }) { markPublishNow(senderUin); return }
-            if (low in CMD_CANCEL.map { it.lowercase() }) { cancelLatest(senderUin); return }
+            val low = text.lowercase()
+            if (low in CMD_DONE.map { it.lowercase() }) { markPublishNow(senderUin); drop = "命令:立即发布"; return@runCatching }
+            if (low in CMD_CANCEL.map { it.lowercase() }) { cancelLatest(senderUin); drop = "命令:取消"; return@runCatching }
 
             if (WallConfig.intakeKeyword.isNotBlank() &&
-                !content.startsWith(WallConfig.intakeKeyword, ignoreCase = true) &&
-                pics.isEmpty()) {
-                IntakeDiag.lastDrop = "缺少关键词前缀『${WallConfig.intakeKeyword}』"
-                return
+                !text.startsWith(WallConfig.intakeKeyword, ignoreCase = true) && pics.isEmpty()) {
+                drop = "缺少关键词前缀『${WallConfig.intakeKeyword}』"; return@runCatching
             }
+            if (text.isEmpty() && pics.isEmpty()) { drop = "空内容且无图"; return@runCatching }
 
-            if (content.isEmpty() && pics.isEmpty()) {
-                IntakeDiag.lastDrop = "空内容且无图"
-                return
-            }
-
-            val id = "${senderUin}_${System.currentTimeMillis()}"
+            val content = text.removePrefix(WallConfig.intakeKeyword).trim()
             val sub = Submission(
-                id = id,
+                id = "${senderUin}_${System.currentTimeMillis()}",
                 category = WallConfig.intakeDefaultCategory,
-                content = content.removePrefix(WallConfig.intakeKeyword).trim(),
+                content = content,
                 imagePaths = pics,
                 senderUin = senderUin.toString(),
-                senderName = (get("getSenderName") as? String) ?: senderUin.toString(),
+                senderName = senderUid.ifBlank { senderUin.toString() },
                 submittedAtMs = System.currentTimeMillis()
             )
             if (InboxClient.enqueue(app, sub)) {
+                enq = true
                 IntakeDiag.enqueued.incrementAndGet()
-                IntakeDiag.lastDrop = ""
                 replyText(senderUin, "已收到投稿（${sub.category}），我们会尽快处理。")
-            } else {
-                IntakeDiag.lastDrop = "InboxClient.enqueue 失败（provider 不通？）"
-            }
-        }.onFailure {
-            IntakeDiag.lastDrop = "解析异常 ${it.javaClass.simpleName}: ${it.message}"
-            Log.w("[$name] parse failed: ${it.javaClass.simpleName} ${it.message}")
-        }
+            } else drop = "InboxClient.enqueue 失败"
+        }.onFailure { drop = "解析异常 ${it.javaClass.simpleName}: ${it.message}" }
+
+        IntakeDiag.lastDrop = drop
+        captured.addFirst(Captured(method, chatType, senderUin, senderUid, peerUid, text, pics, drop, enq, System.currentTimeMillis(), msgObj))
+        while (captured.size > capMax) captured.pollLast()
     }
 
-    // ── type-agnostic coercion (getSenderUin may be long/int/String across builds) ──
+    // ── element extraction (VERIFIED getters) ──
+    private fun elemText(el: Any): String? {
+        val te = runCatching { el.javaClass.getMethod("getTextElement").invoke(el) }.getOrNull() ?: return null
+        val c = te.javaClass
+        for (n in arrayOf("getContent", "getText")) {
+            val v = runCatching { c.getMethod(n).invoke(te) as? String }.getOrNull()
+            if (!v.isNullOrEmpty()) return v
+        }
+        return null
+    }
+
+    private fun elemPic(el: Any): String? {
+        val pe = runCatching { el.javaClass.getMethod("getPicElement").invoke(el) }.getOrNull() ?: return null
+        val c = pe.javaClass
+        for (n in arrayOf("getSourcePath", "getFilePath")) {
+            val v = runCatching { c.getMethod(n).invoke(pe) as? String }.getOrNull()
+            if (!v.isNullOrBlank()) return v
+        }
+        runCatching {
+            val m = c.getMethod("getThumbPath").invoke(pe) as? Map<*, *>
+            (m?.values?.firstOrNull { it is String && (it as String).isNotBlank() } as? String)?.let { return it }
+        }
+        val u = runCatching { c.getMethod("getOriginImageUrl").invoke(pe) as? String }.getOrNull()
+        if (!u.isNullOrBlank()) return "URL:$u"
+        return null
+    }
+
+    // ── type-agnostic coercion ──
     private fun asLong(v: Any?): Long? = when (v) {
-        is Long -> v
-        is Int -> v.toLong()
-        is Number -> v.toLong()
-        is String -> v.toLongOrNull()
-        else -> null
+        is Long -> v; is Int -> v.toLong(); is Number -> v.toLong()
+        is String -> v.toLongOrNull(); else -> null
     }
     private fun asInt(v: Any?): Int? = when (v) {
-        is Int -> v
-        is Long -> v.toInt()
-        is Number -> v.toInt()
-        is String -> v.toIntOrNull()
-        else -> null
+        is Int -> v; is Long -> v.toInt(); is Number -> v.toInt()
+        is String -> v.toIntOrNull(); else -> null
     }
 
-    /**
-     * OPTIMISTIC friend check: only return false when we are CERTAIN it is a stranger.
-     * If the buddy API shape can't be resolved on this build we ALLOW the message —
-     * silently dropping every submission (the old behaviour) is far worse than letting
-     * a stranger through when the gate is off.
-     */
+    /** OPTIMISTIC: only block when a stranger is CONFIRMED; unknown shape -> allow. */
     private fun isFriend(uin: Long, uid: String?): Boolean {
         return runCatching {
             val cl = app.classLoader
@@ -333,19 +342,16 @@ class MsgIntake(app: Application) : BaseFunction(app) {
                 .getMethod("api", Class::class.java)
             val buddyCls = Class.forName("com.tencent.qqnt.kernel.api.IBuddyService", true, cl)
             val svc = api.invoke(null, buddyCls) ?: return true
-            // isBuddyExist(List<String> uids) is the NT-kernel shape; needs the uid string.
             val m = svc.javaClass.methods.firstOrNull {
                 it.name == "isBuddyExist" && it.parameterCount == 1 && it.parameterTypes[0] == List::class.java
-            } ?: return true // unknown shape -> optimistic allow
+            } ?: return true
             val probe = uid?.let { listOf(it) } ?: return true
-            val r = m.invoke(svc, probe)
-            when (r) {
+            when (val r = m.invoke(svc, probe)) {
                 is Boolean -> r
                 is List<*> -> r.firstOrNull() as? Boolean ?: true
-                null -> true
                 else -> true
             }
-        }.getOrDefault(true) // any failure -> optimistic allow
+        }.getOrDefault(true)
     }
 
     private fun replyText(uin: Long, text: String) { CommandChannel.sendPrivate(app, uin, text) }
@@ -358,14 +364,21 @@ class MsgIntake(app: Application) : BaseFunction(app) {
             ?.let { InboxClient.setState(app, it.id, Submission.State.REJECTED) }
     }
 
+    /** Snapshot of recent captures for the debug endpoint. */
+    fun recentCaptured(): List<Captured> = captured.toList()
+
+    private var lastDiagPush = 0L
+    private fun pushDiag() {
+        val now = System.currentTimeMillis()
+        if (now - lastDiagPush < 400) return
+        lastDiagPush = now
+        runCatching { InboxClient.pushDiag(app, IntakeDiag.summary()) }
+    }
+
     init { startInit() }
 }
 
-/**
- * Live intake diagnostics, written from the QQ process and read by the Inbox UI
- * (same-process when opened from QQ; otherwise shows last-known values). This turns
- * a silent "没反应" into a concrete reason on screen.
- */
+/** Live intake diagnostics (QQ process), surfaced via InboxProvider + HTTP debug. */
 object IntakeDiag {
     @Volatile var registered: Boolean = false
     @Volatile var serviceClass: String = ""
@@ -378,13 +391,14 @@ object IntakeDiag {
     @Volatile var lastAt: Long = 0L
     @Volatile var lastDrop: String = ""
     val callbacks = AtomicInteger(0)
+    val recvCallbacks = AtomicInteger(0)
     val enqueued = AtomicInteger(0)
 
     fun summary(): String = buildString {
         appendLine("监听注册: " + if (registered) "✓" else "✗")
         if (serviceClass.isNotEmpty()) appendLine("MsgService: $serviceClass")
         appendLine("selfUin: $selfUin")
-        appendLine("收到回调: ${callbacks.get()} 次 / 入队: ${enqueued.get()} 条")
+        appendLine("收到回调: ${callbacks.get()} 次（其中 onRecvMsg ${recvCallbacks.get()}）/ 入队: ${enqueued.get()} 条")
         if (lastMethod.isNotEmpty()) appendLine("最后回调: $lastMethod (list=$lastListSize, chatType=$lastChatType, sender=$lastSender)")
         if (lastDrop.isNotEmpty()) appendLine("最后丢弃原因: $lastDrop")
     }

@@ -31,11 +31,16 @@ object WallConfig {
     const val KEY_INTAKE_CATEGORY = "intake_default_category"
     const val KEY_INTAKE_KEYWORD = "intake_keyword"   // optional prefix trigger e.g. "投稿"
 
+    // Local HTTP debug endpoint (bound to 127.0.0.1 only). For development/diagnostics.
+    const val KEY_DEBUG_ENABLED = "debug_enabled"
+    const val KEY_DEBUG_PORT = "debug_port"
+
     val ALL_KEYS = listOf(
         KEY_AUTO_PUBLISH, KEY_PUBLISH_INTERVAL_MIN, KEY_PUBLISH_INTERVAL_MAX,
         KEY_DAILY_LIMIT, KEY_COOLDOWN_SEC, KEY_UGC_RIGHT, KEY_WATERMARK_TEXT,
         KEY_SENSITIVE_WORDS_PATH, KEY_ARCHIVE_RETENTION_DAYS,
-        KEY_INTAKE_ENABLED, KEY_INTAKE_ALLOW_STRANGER, KEY_INTAKE_CATEGORY, KEY_INTAKE_KEYWORD
+        KEY_INTAKE_ENABLED, KEY_INTAKE_ALLOW_STRANGER, KEY_INTAKE_CATEGORY, KEY_INTAKE_KEYWORD,
+        KEY_DEBUG_ENABLED, KEY_DEBUG_PORT
     )
 
     private const val MMKV_ID = "xxu_wall_config"
@@ -56,6 +61,9 @@ object WallConfig {
     @Volatile var intakeAllowStranger: Boolean = false
     @Volatile var intakeDefaultCategory: String = "树洞"
     @Volatile var intakeKeyword: String = ""
+
+    @Volatile var debugEnabled: Boolean = true
+    @Volatile var debugPort: Int = 47823
 
     fun init(context: Context) {
         val appCtx = context.applicationContext
@@ -88,6 +96,8 @@ object WallConfig {
         intakeAllowStranger = k.decodeBool(KEY_INTAKE_ALLOW_STRANGER, false)
         intakeDefaultCategory = k.decodeString(KEY_INTAKE_CATEGORY, "树洞") ?: "树洞"
         intakeKeyword = k.decodeString(KEY_INTAKE_KEYWORD, "") ?: ""
+        debugEnabled = k.decodeBool(KEY_DEBUG_ENABLED, true)
+        debugPort = k.decodeInt(KEY_DEBUG_PORT, 47823)
     }
 
     fun save(key: String, value: Any?) {
@@ -115,6 +125,8 @@ object WallConfig {
         KEY_INTAKE_ALLOW_STRANGER -> intakeAllowStranger = (v as? Boolean) ?: false
         KEY_INTAKE_CATEGORY -> intakeDefaultCategory = v as? String ?: "树洞"
         KEY_INTAKE_KEYWORD -> intakeKeyword = v as? String ?: ""
+        KEY_DEBUG_ENABLED -> debugEnabled = (v as? Boolean) ?: true
+        KEY_DEBUG_PORT -> debugPort = (v as? Int) ?: 47823
         else -> {}
     }
 
@@ -144,6 +156,8 @@ object WallConfig {
                         KEY_INTAKE_ALLOW_STRANGER -> intakeAllowStranger = b(raw, false)
                         KEY_INTAKE_CATEGORY -> if (raw.isNotEmpty()) intakeDefaultCategory = raw
                         KEY_INTAKE_KEYWORD -> intakeKeyword = raw
+                        KEY_DEBUG_ENABLED -> debugEnabled = b(raw, true)
+                        KEY_DEBUG_PORT -> debugPort = raw.toIntOrNull() ?: 47823
                     }
                 }
             }

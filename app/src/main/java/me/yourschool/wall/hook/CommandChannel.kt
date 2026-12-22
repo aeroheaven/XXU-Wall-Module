@@ -55,4 +55,5 @@ object CommandChannel {
 /** Holds the MsgService instance so other components (CommandChannel) can reuse it. */
 object MsgIntakeHolder {
     @Volatile var msgService: Any? = null
+    @Volatile var intake: MsgIntake? = null
 }

@@ -102,6 +102,10 @@ class HookEntry : IXposedHookLoadPackage {
             val proc = SubmissionProcessor(app, statusStore!!)
             processor = proc
 
+            // Loopback HTTP debug endpoint (dev aid; gated by debug_enabled).
+            runCatching { me.yourschool.wall.debug.DebugServer.start(app) }
+                .onFailure { Log.w("[Init] debug server start failed: ${it.message}") }
+
             isReady = cookieManager.isInit
             if (cookieManager.isInit) {
                 cookieManager.refreshCookies()
