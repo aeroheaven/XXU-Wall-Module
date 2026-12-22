@@ -13,3 +13,5 @@ app/build/
 *.keystore
 *.jks
 !debug.keystore
+
+wallbuild/
