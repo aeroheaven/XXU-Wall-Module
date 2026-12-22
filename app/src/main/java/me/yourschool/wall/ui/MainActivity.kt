@@ -281,7 +281,7 @@ class MainActivity : AppCompatActivity() {
             addView(column(this@MainActivity).apply {
                 addView(switchRow("启用私聊投稿接收", WallConfig.intakeEnabled).also { swIntake = it })
                 addView(switchRow("允许非好友投稿", WallConfig.intakeAllowStranger).also { swStranger = it })
-                addView(switchRow("自动发布（关=仅入收件箱）", WallConfig.autoPublish).also { swAuto = it }, last = true)
+                addView(switchRow("自动发布（关=仅入收件箱）", WallConfig.autoPublish).also { swAuto = it })
             })
         })
         col.addView(card().apply {
@@ -298,7 +298,7 @@ class MainActivity : AppCompatActivity() {
                 addView(field("随机间隔-最小(秒)", WallConfig.publishIntervalMinSec.toString(), true).also { tilMin = it })
                 addView(field("随机间隔-最大(秒)", WallConfig.publishIntervalMaxSec.toString(), true).also { tilMax = it })
                 addView(field("每日上限", WallConfig.dailyLimit.toString(), true).also { tilDaily = it })
-                addView(field("同投稿人冷却(秒)", WallConfig.cooldownSec.toString(), true).also { tilCooldown = it }, last = true)
+                addView(field("同投稿人冷却(秒)", WallConfig.cooldownSec.toString(), true).also { tilCooldown = it })
             })
         })
 
@@ -315,7 +315,7 @@ class MainActivity : AppCompatActivity() {
                 addView(sp, lp(4))
                 addView(field("墙标识 / 水印文字", WallConfig.watermarkText, false).also { tilWatermark = it })
                 addView(field("敏感词文件路径（每行一词）", WallConfig.sensitiveWordsPath, false).also { tilWords = it })
-                addView(field("台账保留天数（≥180）", WallConfig.archiveRetentionDays.toString(), true).also { tilRetention = it }, last = true)
+                addView(field("台账保留天数（≥180）", WallConfig.archiveRetentionDays.toString(), true).also { tilRetention = it })
             })
         })
 
@@ -323,7 +323,7 @@ class MainActivity : AppCompatActivity() {
         col.addView(card().apply {
             addView(column(this@MainActivity).apply {
                 addView(switchRow("本机 HTTP 调试端口", WallConfig.debugEnabled).also { swDebug = it })
-                addView(field("调试端口号", WallConfig.debugPort.toString(), true).also { tilPort = it }, last = true)
+                addView(field("调试端口号", WallConfig.debugPort.toString(), true).also { tilPort = it })
             })
         })
 
@@ -398,7 +398,7 @@ class MainActivity : AppCompatActivity() {
                 addView(actionRow("GitHub 仓库", "aeroheaven/XXU-Wall-Module") {
                     runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/aeroheaven/XXU-Wall-Module"))) }
                 })
-                addView(actionRow("许可证", "GPL-3.0", chevron = false, last = true))
+                addView(actionRow("许可证", "GPL-3.0", chevron = false, last = true) { })
             })
         })
         return scroll(col)
