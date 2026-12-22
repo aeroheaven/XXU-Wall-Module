@@ -2,4 +2,9 @@
 <resources>
     <string name="app_name">XXU Wall</string>
     <string name="module_description">XX大学万能墙 - QQ空间自动投稿模块</string>
+
+    <string name="nav_home">主页</string>
+    <string name="nav_inbox">收件箱</string>
+    <string name="nav_settings">设置</string>
+    <string name="nav_about">关于</string>
 </resources>

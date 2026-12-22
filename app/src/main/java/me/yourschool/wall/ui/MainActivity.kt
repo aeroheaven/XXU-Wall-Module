@@ -1,0 +1,522 @@
+package me.yourschool.wall.ui
+
+import android.content.Intent
+import android.graphics.Typeface
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.text.InputType
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.ArrayAdapter
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.Spinner
+import android.widget.TextView
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import com.google.android.material.bottomnavigation.BottomNavigationView
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.card.MaterialCardView
+import com.google.android.material.materialswitch.MaterialSwitch
+import com.google.android.material.snackbar.Snackbar
+import com.google.android.material.textfield.TextInputEditText
+import com.google.android.material.textfield.TextInputLayout
+import me.yourschool.wall.R
+import me.yourschool.wall.config.WallConfig
+import me.yourschool.wall.inbox.Inbox
+import me.yourschool.wall.inbox.InboxClient
+import me.yourschool.wall.inbox.Submission
+
+/**
+ * KernelSU / Material-3 style shell: black background, big title, a status-tile row
+ * (active tile + numeric tiles), an info card, an action list, and a bottom navigation
+ * bar switching between 主页 / 收件箱 / 设置 / 关于. All screens are built
+ * programmatically (no fragile XML) and reuse the crash-safe TextInputLayout pattern.
+ */
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var container: FrameLayout
+    private lateinit var bottomNav: BottomNavigationView
+
+    private val ugcLabels = arrayOf("所有人可见 (1)", "好友可见 (4)", "部分可见 (16)", "仅自己 (64)", "部分不可见 (128)")
+    private val ugcValues = intArrayOf(1, 4, 16, 64, 128)
+
+    // Settings widgets (rebuilt whenever the settings screen is shown)
+    private var swIntake: MaterialSwitch? = null
+    private var swStranger: MaterialSwitch? = null
+    private var swAuto: MaterialSwitch? = null
+    private var swDebug: MaterialSwitch? = null
+    private var spUgc: Spinner? = null
+    private var tilCategory: TextInputLayout? = null
+    private var tilKeyword: TextInputLayout? = null
+    private var tilMin: TextInputLayout? = null
+    private var tilMax: TextInputLayout? = null
+    private var tilDaily: TextInputLayout? = null
+    private var tilCooldown: TextInputLayout? = null
+    private var tilWatermark: TextInputLayout? = null
+    private var tilWords: TextInputLayout? = null
+    private var tilRetention: TextInputLayout? = null
+    private var tilPort: TextInputLayout? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        try {
+            WallConfig.init(this)
+            Inbox.init(this)
+            setContentView(buildRoot())
+            showScreen(R.id.nav_home)
+        } catch (e: Throwable) {
+            me.yourschool.wall.util.CrashReporter.showFallback(this, e)
+        }
+    }
+
+    private fun buildRoot(): View {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(color(R.color.wall_bg))
+        }
+        container = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
+        }
+        bottomNav = BottomNavigationView(this).apply {
+            menuInflater.inflate(R.menu.bottom_nav, menu)
+        }
+        bottomNav.setOnItemSelectedListener { item -> showScreen(item.itemId); true }
+        root.addView(container)
+        root.addView(bottomNav, LinearLayout.LayoutParams(-1, -2))
+        return root
+    }
+
+    private fun showScreen(id: Int) {
+        container.removeAllViews()
+        val v = when (id) {
+            R.id.nav_inbox -> buildInbox()
+            R.id.nav_settings -> buildSettings()
+            R.id.nav_about -> buildAbout()
+            else -> buildHome()
+        }
+        container.addView(v, FrameLayout.LayoutParams(-1, -1))
+    }
+
+    // ─────────────────────────── HOME ───────────────────────────
+    private fun buildHome(): View {
+        val diag = InboxClient.readDiag(this)
+        val active = diag.contains("监听注册: ✓")
+        val pending = InboxClient.countPending(this)
+        val enqueued = Regex("入队:\\s*(\\d+)").find(diag)?.groupValues?.get(1) ?: "0"
+        val selfUin = Regex("selfUin:\\s*(\\d+)").find(diag)?.groupValues?.get(1) ?: "未就绪"
+        val recv = Regex("onRecvMsg (\\d+)").find(diag)?.groupValues?.get(1) ?: "0"
+
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(28), dp(20), dp(24))
+        }
+        col.addView(TextView(this).apply {
+            text = "万能墙"; textSize = 34f; setTextColor(color(R.color.wall_text_primary))
+            setTypeface(typeface, Typeface.BOLD); setPadding(dp(4), 0, 0, dp(16))
+        })
+
+        // status tiles: [active card] [stats column]
+        val tiles = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = lp(0)
+        }
+        tiles.addView(activeTile(active, selfUin), lpW(0, 1.2f, dp(6)))
+        val stats = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = lpW(0, 1f, 0)
+        }
+        stats.addView(statTile("待处理投稿", pending.toString()))
+        stats.addView(statTile("累计入队 / 收私聊", "$enqueued / $recv", top = true))
+        tiles.addView(stats)
+        col.addView(tiles)
+
+        // info card
+        col.addView(sectionTitle("运行环境"))
+        col.addView(card().apply {
+            addView(column(this@MainActivity).apply {
+                addView(infoRow("模块版本", versionName()))
+                addView(infoRow("QQ 版本", qqVersion()))
+                addView(infoRow("Xposed 框架", if (active) "已注入 (LSPosed/LSPatch)" else "未检测到注入"))
+                addView(infoRow("设备型号", "${Build.MANUFACTURER} ${Build.MODEL}", last = true))
+            })
+        })
+
+        // action list
+        col.addView(sectionTitle("操作"))
+        col.addView(card().apply {
+            addView(column(this@MainActivity).apply {
+                addView(actionRow("收件箱", "审核投稿 / 手动发布") { bottomNav.selectedItemId = R.id.nav_inbox })
+                addView(actionRow("投稿设置", "接收 / 节奏 / 成图 / 水印") { bottomNav.selectedItemId = R.id.nav_settings })
+                addView(actionRow("调试端口", "本机 HTTP：127.0.0.1:${WallConfig.debugPort}") { openDebug() })
+                addView(actionRow("关于", "项目说明与开源信息", chevron = false) { bottomNav.selectedItemId = R.id.nav_about })
+            })
+        })
+
+        if (diag.isNotBlank()) {
+            col.addView(sectionTitle("投稿诊断（来自 QQ 进程）"))
+            col.addView(card().apply {
+                addView(TextView(this@MainActivity).apply {
+                    text = diag; textSize = 13f; setTextColor(color(R.color.wall_text_secondary))
+                    typeface = android.graphics.Typeface.MONOSPACE
+                })
+            })
+        }
+        return scroll(col)
+    }
+
+    private fun activeTile(active: Boolean, selfUin: String): MaterialCardView {
+        val c = card(fill = if (active) color(R.color.wall_ok_bg) else color(R.color.wall_surface_variant))
+        val fg = if (active) color(R.color.wall_ok_fg) else color(R.color.wall_warn_fg)
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        box.addView(TextView(this).apply {
+            text = if (active) "已激活" else "未激活"
+            textSize = 22f; setTextColor(fg); setTypeface(typeface, Typeface.BOLD)
+        })
+        box.addView(TextView(this).apply {
+            text = if (active) "投稿监听运行中\nUIN: $selfUin" else "QQ 未就绪或未注入\n请检查模块开关/作用域"
+            textSize = 13f; setTextColor(fg); setPadding(0, dp(6), 0, 0)
+        })
+        box.addView(ImageView(this).apply {
+            setImageResource(if (active) R.drawable.ic_check else R.drawable.ic_about)
+            layoutParams = LinearLayout.LayoutParams(dp(56), dp(56)).apply { topMargin = dp(14); gravity = Gravity.END }
+        })
+        c.addView(box)
+        return c
+    }
+
+    private fun statTile(label: String, value: String, top: Boolean = false): MaterialCardView {
+        val c = card()
+        c.layoutParams = lpW(-1, 0f, if (top) dp(12) else 0)
+        c.addView(column(this).apply {
+            addView(TextView(this@MainActivity).apply {
+                text = label; textSize = 13f; setTextColor(color(R.color.wall_text_secondary))
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = value; textSize = 28f; setTextColor(color(R.color.wall_text_primary))
+                setTypeface(typeface, Typeface.BOLD); setPadding(0, dp(4), 0, 0)
+            })
+        })
+        return c
+    }
+
+    private fun openDebug() {
+        val url = "http://127.0.0.1:${WallConfig.debugPort}/status"
+        runCatching {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        }.onFailure { snackbar("请用浏览器打开 $url") }
+    }
+
+    // ─────────────────────────── INBOX ───────────────────────────
+    private fun buildInbox(): View {
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(28), dp(20), dp(24))
+        }
+        col.addView(TextView(this).apply {
+            text = "收件箱"; textSize = 30f; setTextColor(color(R.color.wall_text_primary))
+            setTypeface(typeface, Typeface.BOLD); setPadding(dp(4), 0, 0, dp(12))
+        })
+        val subs = Inbox.all().sortedByDescending { it.submittedAtMs }
+        if (subs.isEmpty()) {
+            col.addView(card().apply {
+                addView(TextView(this@MainActivity).apply {
+                    text = "暂无投稿。\n让投稿人给本 QQ 号发私聊即可进入收件箱。\n（若开了关键词，需以关键词开头）"
+                    textSize = 14f; setTextColor(color(R.color.wall_text_secondary)); setLineSpacing(0f, 1.3f)
+                })
+            })
+        }
+        for (s in subs) col.addView(subCard(s))
+        return scroll(col)
+    }
+
+    private fun subCard(s: Submission): MaterialCardView {
+        val c = card()
+        c.layoutParams = lp(12)
+        c.addView(column(this).apply {
+            addView(TextView(this@MainActivity).apply {
+                text = "#${s.serial.ifBlank { s.category }}  ·  ${s.senderName}  ·  ${s.state}"
+                textSize = 12f; setTextColor(color(R.color.wall_primary))
+                setTypeface(typeface, Typeface.BOLD)
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = s.content.ifBlank { "[图片投稿]" }
+                textSize = 15f; setTextColor(color(R.color.wall_text_primary))
+                setPadding(0, dp(6), 0, dp(6))
+            })
+            if (s.imagePaths.isNotEmpty()) addView(TextView(this@MainActivity).apply {
+                text = "🖼 ${s.imagePaths.size} 张图"; textSize = 12f; setTextColor(color(R.color.wall_text_secondary))
+            })
+            val actions = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(8), 0, 0) }
+            actions.addView(outlineBtn("发布") {
+                InboxClient.publishNow(this@MainActivity, s.id)
+                snackbar("已请求发布（QQ 进程执行）"); showScreen(R.id.nav_inbox)
+            })
+            actions.addView(outlineBtn("拒绝") {
+                Inbox.setState(s.id, Submission.State.REJECTED)
+                snackbar("已拒绝"); showScreen(R.id.nav_inbox)
+            })
+            addView(actions)
+        })
+        return c
+    }
+
+    // ─────────────────────────── SETTINGS ───────────────────────────
+    private fun buildSettings(): View {
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(28), dp(20), dp(24))
+        }
+        col.addView(TextView(this).apply {
+            text = "设置"; textSize = 30f; setTextColor(color(R.color.wall_text_primary))
+            setTypeface(typeface, Typeface.BOLD); setPadding(dp(4), 0, 0, dp(12))
+        })
+
+        col.addView(sectionTitle("投稿接收（QQ 私聊）"))
+        col.addView(card().apply {
+            addView(column(this@MainActivity).apply {
+                addView(switchRow("启用私聊投稿接收", WallConfig.intakeEnabled).also { swIntake = it })
+                addView(switchRow("允许非好友投稿", WallConfig.intakeAllowStranger).also { swStranger = it })
+                addView(switchRow("自动发布（关=仅入收件箱）", WallConfig.autoPublish).also { swAuto = it }, last = true)
+            })
+        })
+        col.addView(card().apply {
+            layoutParams = lp(12)
+            addView(column(this@MainActivity).apply {
+                addView(field("默认分类（单号前缀）", WallConfig.intakeDefaultCategory, false).also { tilCategory = it })
+                addView(field("投稿触发词（可空，如“投稿”）", WallConfig.intakeKeyword, false).also { tilKeyword = it })
+            })
+        })
+
+        col.addView(sectionTitle("发布节奏"))
+        col.addView(card().apply {
+            addView(column(this@MainActivity).apply {
+                addView(field("随机间隔-最小(秒)", WallConfig.publishIntervalMinSec.toString(), true).also { tilMin = it })
+                addView(field("随机间隔-最大(秒)", WallConfig.publishIntervalMaxSec.toString(), true).also { tilMax = it })
+                addView(field("每日上限", WallConfig.dailyLimit.toString(), true).also { tilDaily = it })
+                addView(field("同投稿人冷却(秒)", WallConfig.cooldownSec.toString(), true).also { tilCooldown = it }, last = true)
+            })
+        })
+
+        col.addView(sectionTitle("说说与成图"))
+        col.addView(card().apply {
+            addView(column(this@MainActivity).apply {
+                val sp = Spinner(this@MainActivity).apply {
+                    adapter = ArrayAdapter(this@MainActivity,
+                        com.google.android.material.R.layout.support_simple_spinner_dropdown_item, ugcLabels)
+                    setSelection(ugcValues.indexOf(WallConfig.ugcRight).coerceAtLeast(0))
+                }
+                spUgc = sp
+                addView(label("说说可见范围"))
+                addView(sp, lp(4))
+                addView(field("墙标识 / 水印文字", WallConfig.watermarkText, false).also { tilWatermark = it })
+                addView(field("敏感词文件路径（每行一词）", WallConfig.sensitiveWordsPath, false).also { tilWords = it })
+                addView(field("台账保留天数（≥180）", WallConfig.archiveRetentionDays.toString(), true).also { tilRetention = it }, last = true)
+            })
+        })
+
+        col.addView(sectionTitle("调试"))
+        col.addView(card().apply {
+            addView(column(this@MainActivity).apply {
+                addView(switchRow("本机 HTTP 调试端口", WallConfig.debugEnabled).also { swDebug = it })
+                addView(field("调试端口号", WallConfig.debugPort.toString(), true).also { tilPort = it }, last = true)
+            })
+        })
+
+        col.addView(filledBtn("保存配置") { save() })
+        col.addView(outlineBtnFull("恢复默认") { resetDefaults() })
+        col.addView(caption("注入作用域已静态声明为 com.tencent.mobileqq；改完配置需 QQ 重读（重启 QQ 或等下次轮询）。"))
+        return scroll(col)
+    }
+
+    private fun save() {
+        val min = int(tilMin, 40); val max = int(tilMax, 120)
+        if (min > max) { snackbar("最小间隔不能大于最大间隔"); return }
+        WallConfig.save(WallConfig.KEY_INTAKE_ENABLED, swIntake?.isChecked ?: true)
+        WallConfig.save(WallConfig.KEY_INTAKE_ALLOW_STRANGER, swStranger?.isChecked ?: false)
+        WallConfig.save(WallConfig.KEY_AUTO_PUBLISH, swAuto?.isChecked ?: false)
+        WallConfig.save(WallConfig.KEY_INTAKE_CATEGORY, text(tilCategory, "树洞"))
+        WallConfig.save(WallConfig.KEY_INTAKE_KEYWORD, text(tilKeyword, ""))
+        WallConfig.save(WallConfig.KEY_PUBLISH_INTERVAL_MIN, min)
+        WallConfig.save(WallConfig.KEY_PUBLISH_INTERVAL_MAX, max)
+        WallConfig.save(WallConfig.KEY_DAILY_LIMIT, int(tilDaily, 50))
+        WallConfig.save(WallConfig.KEY_COOLDOWN_SEC, int(tilCooldown, 60))
+        spUgc?.let { WallConfig.save(WallConfig.KEY_UGC_RIGHT, ugcValues[it.selectedItemPosition.coerceIn(0, ugcValues.lastIndex)]) }
+        WallConfig.save(WallConfig.KEY_WATERMARK_TEXT, text(tilWatermark, "XX大学万能墙"))
+        WallConfig.save(WallConfig.KEY_SENSITIVE_WORDS_PATH, text(tilWords, ""))
+        WallConfig.save(WallConfig.KEY_ARCHIVE_RETENTION_DAYS, int(tilRetention, 180))
+        swDebug?.let { WallConfig.save(WallConfig.KEY_DEBUG_ENABLED, it.isChecked) }
+        tilPort?.let { WallConfig.save(WallConfig.KEY_DEBUG_PORT, int(it, 47823)) }
+        snackbar("已保存")
+    }
+
+    private fun resetDefaults() {
+        swIntake?.isChecked = true; swStranger?.isChecked = false; swAuto?.isChecked = false
+        tilCategory?.editText?.setText("树洞"); tilKeyword?.editText?.setText("")
+        tilMin?.editText?.setText("40"); tilMax?.editText?.setText("120")
+        tilDaily?.editText?.setText("50"); tilCooldown?.editText?.setText("60")
+        spUgc?.setSelection(0)
+        tilWatermark?.editText?.setText("XX大学万能墙"); tilWords?.editText?.setText("")
+        tilRetention?.editText?.setText("180")
+        swDebug?.isChecked = true; tilPort?.editText?.setText("47823")
+        snackbar("已填回默认，记得保存")
+    }
+
+    // ─────────────────────────── ABOUT ───────────────────────────
+    private fun buildAbout(): View {
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(28), dp(20), dp(24))
+        }
+        col.addView(TextView(this).apply {
+            text = "关于"; textSize = 30f; setTextColor(color(R.color.wall_text_primary))
+            setTypeface(typeface, Typeface.BOLD); setPadding(dp(4), 0, 0, dp(12))
+        })
+        col.addView(card().apply {
+            addView(column(this@MainActivity).apply {
+                addView(infoRow("应用名称", "XX大学万能墙模块"))
+                addView(infoRow("应用版本", versionName()))
+                addView(infoRow("注入目标", "com.tencent.mobileqq (NTQQ)"))
+                addView(infoRow("功能", "私聊投稿 → 成图 → QQ空间带图说说", last = true))
+            })
+        })
+        col.addView(sectionTitle("说明"))
+        col.addView(card().apply {
+            addView(TextView(this@MainActivity).apply {
+                text = "本模块仅注入 QQ 完成『投稿接收与空间发布』，内置合规闸门（敏感词 / 频控冷却 / 图像本地审核 / 台账 / 撤回）。" +
+                    "不含任何外部 HTTP 投稿接口；投稿通过 QQ 私聊进入收件箱。"
+                textSize = 14f; setTextColor(color(R.color.wall_text_secondary)); setLineSpacing(0f, 1.3f)
+            })
+        })
+        col.addView(sectionTitle("开源"))
+        col.addView(card().apply {
+            addView(column(this@MainActivity).apply {
+                addView(actionRow("GitHub 仓库", "aeroheaven/XXU-Wall-Module") {
+                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/aeroheaven/XXU-Wall-Module"))) }
+                })
+                addView(actionRow("许可证", "GPL-3.0", chevron = false, last = true))
+            })
+        })
+        return scroll(col)
+    }
+
+    // ─────────────────────────── builders ───────────────────────────
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private fun color(id: Int) = ContextCompat.getColor(this, id)
+
+    private fun lp(topDp: Int) = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(topDp) }
+    private fun lpW(w: Int, weight: Float, topDp: Int) = LinearLayout.LayoutParams(w, -2, weight).apply { topMargin = dp(topDp) }
+
+    private fun column(ctx: android.content.Context) = LinearLayout(ctx).apply {
+        orientation = LinearLayout.VERTICAL; layoutParams = ViewGroup.LayoutParams(-1, -2)
+    }
+
+    private fun scroll(v: View) = ScrollView(this).apply { addView(v); isFillViewport = true }
+
+    private fun card(fill: Int = color(R.color.wall_surface)): MaterialCardView = MaterialCardView(this).apply {
+        layoutParams = lp(12)
+        radius = dp(24).toFloat(); cardElevation = 0f
+        setCardBackgroundColor(fill)
+        val p = dp(20); setContentPadding(p, p, p, p)
+    }
+
+    private fun sectionTitle(t: String) = TextView(this).apply {
+        text = t; textSize = 14f; setTextColor(color(R.color.wall_primary))
+        setTypeface(typeface, Typeface.BOLD); setPadding(dp(6), dp(22), dp(6), dp(6))
+    }
+    private fun label(t: String) = TextView(this).apply {
+        text = t; textSize = 13f; setTextColor(color(R.color.wall_text_secondary)); setPadding(0, dp(8), 0, 0)
+    }
+    private fun caption(t: String) = TextView(this).apply {
+        text = t; textSize = 12f; setTextColor(color(R.color.wall_text_secondary)); setPadding(dp(6), dp(14), dp(6), dp(6))
+    }
+
+    private fun infoRow(title: String, value: String, last: Boolean = false): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(10), 0, if (last) 0 else dp(10))
+        }
+        row.addView(TextView(this).apply {
+            text = title; textSize = 13f; setTextColor(color(R.color.wall_text_secondary))
+        })
+        row.addView(TextView(this).apply {
+            text = value; textSize = 16f; setTextColor(color(R.color.wall_text_primary)); setPadding(0, dp(2), 0, 0)
+        })
+        return row
+    }
+
+    private fun actionRow(title: String, subtitle: String, chevron: Boolean = true, last: Boolean = false, onClick: () -> Unit): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            isClickable = true; isFocusable = true
+            val tv = android.util.TypedValue()
+            theme.resolveAttribute(android.R.attr.selectableItemBackground, tv, true)
+            setBackgroundResource(tv.resourceId)
+            setPadding(dp(4), dp(14), dp(4), if (last) dp(4) else dp(14))
+            setOnClickListener { onClick() }
+        }
+        row.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+            addView(TextView(this@MainActivity).apply {
+                text = title; textSize = 16f; setTextColor(color(R.color.wall_text_primary))
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = subtitle; textSize = 12f; setTextColor(color(R.color.wall_text_secondary)); setPadding(0, dp(2), 0, 0)
+            })
+        })
+        if (chevron) row.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_chevron)
+            layoutParams = LinearLayout.LayoutParams(dp(22), dp(22))
+        })
+        return row
+    }
+
+    private fun switchRow(t: String, c: Boolean) = MaterialSwitch(this).apply {
+        text = t; isChecked = c; setTextColor(color(R.color.wall_text_primary))
+        setPadding(0, dp(14), 0, dp(14))
+    }
+
+    private fun filledBtn(t: String, onClick: () -> Unit) = MaterialButton(this).apply {
+        text = t; layoutParams = lp(18); setOnClickListener { onClick() }
+    }
+    private fun outlineBtn(t: String, onClick: () -> Unit): MaterialButton {
+        return MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+            text = t; layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(10) }
+            setOnClickListener { onClick() }
+        }
+    }
+    private fun outlineBtnFull(t: String, onClick: () -> Unit) = MaterialButton(this, null,
+        com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+        text = t; layoutParams = lp(8); setOnClickListener { onClick() }
+    }
+
+    private fun field(label: String, value: String, numeric: Boolean): TextInputLayout {
+        val layout = TextInputLayout(this)
+        layout.hint = label
+        layout.layoutParams = lp(8)
+        val et = TextInputEditText(layout.context)
+        et.setText(value)
+        if (numeric) et.inputType = InputType.TYPE_CLASS_NUMBER
+        layout.addView(et)
+        return layout
+    }
+
+    private fun text(l: TextInputLayout?, def: String) = l?.editText?.text?.toString()?.trim() ?: def
+    private fun int(l: TextInputLayout?, def: Int) = l?.editText?.text?.toString()?.toIntOrNull() ?: def
+    private fun snackbar(s: String) = Snackbar.make(findViewById(android.R.id.content), s, Snackbar.LENGTH_SHORT).show()
+
+    private fun versionName(): String = runCatching {
+        @Suppress("DEPRECATION")
+        packageManager.getPackageInfo(packageName, 0).versionName ?: "?"
+    }.getOrDefault("?")
+
+    private fun qqVersion(): String = runCatching {
+        @Suppress("DEPRECATION")
+        packageManager.getPackageInfo("com.tencent.mobileqq", 0).versionName ?: "已安装"
+    }.getOrDefault("未检测到")
+}

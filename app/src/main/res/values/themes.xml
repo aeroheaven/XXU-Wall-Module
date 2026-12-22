@@ -1,8 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Material 3 (Material Components) theme for the module UI -->
-    <style name="Theme.Wall" parent="Theme.Material3.DayNight.NoActionBar">
+    <!-- Material 3, KernelSU-style dark. Applied to all module screens. -->
+    <style name="Theme.Wall" parent="Theme.Material3.Dark.NoActionBar">
         <item name="colorPrimary">@color/wall_primary</item>
         <item name="colorSecondary">@color/wall_secondary</item>
+        <item name="colorOnPrimary">@color/wall_onPrimary</item>
+        <item name="android:colorBackground">@color/wall_bg</item>
+        <item name="colorSurface">@color/wall_surface</item>
+        <item name="colorSurfaceVariant">@color/wall_surface_variant</item>
+        <item name="colorOutline">@color/wall_outline</item>
+        <item name="android:windowBackground">@color/wall_bg</item>
+        <item name="android:navigationBarColor">@color/wall_bg</item>
+        <item name="android:statusBarColor">@color/wall_bg</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="materialCardViewStyle">@style/Widget.Wall.Card</item>
+    </style>
+
+    <style name="Widget.Wall.Card" parent="Widget.Material3.CardView.Filled">
+        <item name="cardBackgroundColor">@color/wall_surface</item>
+        <item name="cardCornerRadius">24dp</item>
+        <item name="cardElevation">0dp</item>
+        <item name="contentPadding">20dp</item>
     </style>
 </resources>
