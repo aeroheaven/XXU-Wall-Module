@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.text.InputType
+import android.graphics.BitmapFactory
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -21,6 +22,8 @@ import androidx.core.content.ContextCompat
 import com.google.android.material.bottomnavigation.BottomNavigationView
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
+import com.google.android.material.chip.Chip
+import com.google.android.material.chip.ChipGroup
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.snackbar.Snackbar
 import com.google.android.material.textfield.TextInputEditText
@@ -31,8 +34,12 @@ import me.yourschool.wall.inbox.Inbox
 import me.yourschool.wall.inbox.InboxClient
 import me.yourschool.wall.inbox.Submission
 import org.json.JSONObject
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * KernelSU / Material-3 style shell: black background, big title, a status-tile row
@@ -44,6 +51,9 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var container: FrameLayout
     private lateinit var bottomNav: BottomNavigationView
+
+    // Inbox filter: null = 全部
+    private var inboxFilter: Submission.State? = null
 
     private val ugcLabels = arrayOf("所有人可见 (1)", "好友可见 (4)", "部分可见 (16)", "仅自己 (64)", "部分不可见 (128)")
     private val ugcValues = intArrayOf(1, 4, 16, 64, 128)
@@ -302,24 +312,91 @@ class MainActivity : AppCompatActivity() {
 
     // ─────────────────────────── INBOX ───────────────────────────
     private fun buildInbox(): View {
+        val all = Inbox.all().sortedByDescending { it.submittedAtMs }
+        val counts = all.groupingBy { it.state }.eachCount()
+
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(28), dp(20), dp(24))
         }
-        col.addView(TextView(this).apply {
-            text = "收件箱"; textSize = 30f; setTextColor(color(R.color.wall_text_primary))
-            setTypeface(typeface, Typeface.BOLD); setPadding(dp(4), 0, 0, dp(12))
+
+        // header: title + refresh
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+            addView(TextView(this@MainActivity).apply {
+                text = "投稿管理"; textSize = 30f; setTextColor(color(R.color.wall_text_primary))
+                setTypeface(typeface, Typeface.BOLD)
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = "共 ${all.size} 条 · 待处理 ${counts[Submission.State.PENDING] ?: 0}"
+                textSize = 13f; setTextColor(color(R.color.wall_text_secondary)); setPadding(0, dp(2), 0, 0)
+            })
         })
-        val subs = Inbox.all().sortedByDescending { it.submittedAtMs }
-        if (subs.isEmpty()) {
+        header.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_refresh)
+            contentDescription = "刷新"
+            val tv = android.util.TypedValue()
+            theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, tv, true)
+            setBackgroundResource(tv.resourceId)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+            setOnClickListener { showScreen(R.id.nav_inbox) }
+        })
+        col.addView(header)
+
+        // filter chips
+        val chips = ChipGroup(this).apply {
+            isSingleSelection = true; selectionRequired = true
+            layoutParams = lp(14)
+        }
+        val defs = listOf<Pair<String, Submission.State?>>(
+            "全部" to null,
+            "待处理" to Submission.State.PENDING,
+            "已发布" to Submission.State.PUBLISHED,
+            "已拒绝" to Submission.State.REJECTED,
+            "失败" to Submission.State.FAILED
+        )
+        defs.forEachIndexed { idx, (label, st) ->
+            val chip = Chip(this).apply {
+                text = label; isCheckable = true
+                id = View.generateViewId()
+                val n = if (st == null) all.size else (counts[st] ?: 0)
+                if (st != null) text = "$label $n"
+            }
+            chips.addView(chip)
+            if (inboxFilter == st) chips.check(chip.id)
+            if (idx == 0 && inboxFilter == null) chips.check(chip.id)
+        }
+        chips.setOnCheckedStateChangeListener { _, checked ->
+            val id = checked.firstOrNull() ?: return@setOnCheckedStateChangeListener
+            val label = chips.findViewById<Chip>(id).text.toString()
+            inboxFilter = when {
+                label.startsWith("待处理") -> Submission.State.PENDING
+                label.startsWith("已发布") -> Submission.State.PUBLISHED
+                label.startsWith("已拒绝") -> Submission.State.REJECTED
+                label.startsWith("失败") -> Submission.State.FAILED
+                else -> null
+            }
+            showScreen(R.id.nav_inbox)
+        }
+        col.addView(chips)
+
+        val shown = all.filter { inboxFilter == null || it.state == inboxFilter }
+        if (shown.isEmpty()) {
             col.addView(card().apply {
                 addView(TextView(this@MainActivity).apply {
-                    text = "暂无投稿。\n让投稿人给本 QQ 号发私聊即可进入收件箱。\n（若开了关键词，需以关键词开头）"
+                    text = if (all.isEmpty())
+                        "暂无投稿。\n让投稿人给本 QQ 号发私聊即可进入收件箱。\n（若设了关键词，需以关键词开头）"
+                    else "该筛选下暂无条目。"
                     textSize = 14f; setTextColor(color(R.color.wall_text_secondary)); setLineSpacing(0f, 1.3f)
                 })
             })
         }
-        for (s in subs) col.addView(subCard(s))
+        for (s in shown) col.addView(subCard(s))
         return scroll(col)
     }
 
@@ -327,32 +404,133 @@ class MainActivity : AppCompatActivity() {
         val c = card()
         c.layoutParams = lp(12)
         c.addView(column(this).apply {
-            addView(TextView(this@MainActivity).apply {
-                text = "#${s.serial.ifBlank { s.category }}  ·  ${s.senderName}  ·  ${s.state}"
-                textSize = 12f; setTextColor(color(R.color.wall_primary))
-                setTypeface(typeface, Typeface.BOLD)
+            // top: category badge + serial + state
+            val top = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            }
+            top.addView(badge(s.category))
+            top.addView(TextView(this@MainActivity).apply {
+                text = if (s.serial.isNotBlank()) "  ${s.serial}" else ""
+                textSize = 12f; setTextColor(color(R.color.wall_text_secondary))
             })
+            top.addView(View(this@MainActivity).apply {
+                layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+            })
+            top.addView(TextView(this@MainActivity).apply {
+                text = stateLabel(s.state); textSize = 12f
+                setTextColor(stateColor(s.state)); setTypeface(typeface, Typeface.BOLD)
+            })
+            addView(top)
+
+            // sender + time
+            addView(TextView(this@MainActivity).apply {
+                text = "${s.senderName.ifBlank { s.senderUin }}  ·  ${fmtTime(s.submittedAtMs)}"
+                textSize = 12f; setTextColor(color(R.color.wall_text_secondary)); setPadding(0, dp(8), 0, 0)
+            })
+
+            // content
             addView(TextView(this@MainActivity).apply {
                 text = s.content.ifBlank { "[图片投稿]" }
                 textSize = 15f; setTextColor(color(R.color.wall_text_primary))
-                setPadding(0, dp(6), 0, dp(6))
+                setLineSpacing(0f, 1.25f); setPadding(0, dp(8), 0, dp(8))
             })
-            if (s.imagePaths.isNotEmpty()) addView(TextView(this@MainActivity).apply {
-                text = "🖼 ${s.imagePaths.size} 张图"; textSize = 12f; setTextColor(color(R.color.wall_text_secondary))
-            })
-            val actions = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(8), 0, 0) }
-            actions.addView(outlineBtn("发布") {
+
+            // image thumbnails
+            if (s.imagePaths.isNotEmpty()) addView(thumbs(s.imagePaths))
+
+            // actions
+            val actions = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END
+                setPadding(0, dp(6), 0, 0)
+            }
+            val canPublish = s.state == Submission.State.PENDING || s.state == Submission.State.FAILED
+            if (canPublish) actions.addView(filledBtnSmall("发布") {
                 InboxClient.publishNow(this@MainActivity, s.id)
+                Inbox.setState(s.id, Submission.State.PUBLISHED) // optimistic; QQ process confirms
                 snackbar("已请求发布（QQ 进程执行）"); showScreen(R.id.nav_inbox)
             })
-            actions.addView(outlineBtn("拒绝") {
+            if (s.state == Submission.State.PENDING) actions.addView(outlineBtnSmall("拒绝") {
                 Inbox.setState(s.id, Submission.State.REJECTED)
                 snackbar("已拒绝"); showScreen(R.id.nav_inbox)
+            })
+            actions.addView(textBtnSmall("删除") {
+                Inbox.remove(s.id); showScreen(R.id.nav_inbox)
             })
             addView(actions)
         })
         return c
     }
+
+    private fun badge(text: String) = TextView(this).apply {
+        this.text = text; textSize = 12f
+        setTextColor(color(R.color.wall_primary))
+        setTypeface(typeface, Typeface.BOLD)
+        setPadding(dp(10), dp(3), dp(10), dp(3))
+        setBackgroundResource(R.drawable.bg_badge)
+    }
+
+    private fun thumbs(paths: List<String>): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) }
+        }
+        paths.take(4).forEach { p ->
+            val iv = ImageView(this).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(72), dp(72)).apply { marginEnd = dp(8) }
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                setBackgroundColor(color(R.color.wall_surface_variant))
+            }
+            if (p.startsWith("URL:")) {
+                iv.setImageResource(R.drawable.ic_about)
+            } else runCatching {
+                val f = File(p)
+                if (f.exists()) {
+                    val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+                    val bmp = BitmapFactory.decodeFile(p, opts)
+                    if (bmp != null) iv.setImageBitmap(bmp) else iv.setImageURI(Uri.fromFile(f))
+                }
+            }
+            row.addView(iv)
+        }
+        if (paths.size > 4) row.addView(TextView(this).apply {
+            text = "+${paths.size - 4}"; textSize = 13f; setTextColor(color(R.color.wall_text_secondary))
+            setPadding(dp(4), dp(24), 0, 0)
+        })
+        return row
+    }
+
+    private fun stateLabel(st: Submission.State) = when (st) {
+        Submission.State.PENDING -> "待处理"
+        Submission.State.PUBLISHED -> "已发布"
+        Submission.State.REJECTED -> "已拒绝"
+        Submission.State.FAILED -> "发布失败"
+    }
+    private fun stateColor(st: Submission.State) = when (st) {
+        Submission.State.PENDING -> color(R.color.wall_primary)
+        Submission.State.PUBLISHED -> color(R.color.wall_ok_icon)
+        Submission.State.REJECTED -> color(R.color.wall_text_secondary)
+        Submission.State.FAILED -> 0xFFE0533C.toInt()
+    }
+    private fun fmtTime(ms: Long) = runCatching {
+        SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(ms))
+    }.getOrDefault("")
+
+    private fun filledBtnSmall(t: String, onClick: () -> Unit) = MaterialButton(this).apply {
+        text = t; layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) }
+        setOnClickListener { onClick() }
+    }
+    private fun outlineBtnSmall(t: String, onClick: () -> Unit) = MaterialButton(this, null,
+        com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+        text = t; layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) }
+        setOnClickListener { onClick() }
+    }
+    private fun textBtnSmall(t: String, onClick: () -> Unit) = MaterialButton(this, null,
+        com.google.android.material.R.attr.materialButtonTextStyle).apply {
+        text = t; setTextColor(color(R.color.wall_text_secondary))
+        layoutParams = LinearLayout.LayoutParams(-2, -2)
+        setOnClickListener { onClick() }
+    }
+
 
     // ─────────────────────────── SETTINGS ───────────────────────────
     private fun buildSettings(): View {
