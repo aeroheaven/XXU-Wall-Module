@@ -126,45 +126,71 @@ class CookieManager(app: Application) : BaseFunction(app) {
         o.put("uin", uin)
         val mgrCls = runCatching { Class.forName(IPSKEY_MANAGER, true, cl) }.getOrNull()
         o.put("ipskeyClassFound", mgrCls != null)
-
-        val svcRes = runCatching {
-            val api = Class.forName(QROUTE, true, cl).getMethod("api", Class::class.java)
-            api.invoke(null, mgrCls)
-        }
-        o.put("qrouteApiOk", svcRes.getOrNull() != null)
-        o.put("qrouteApiErr", svcRes.exceptionOrNull()?.toString() ?: JSONObject.NULL)
-
         o.put("hasGetPskey", mgrCls?.methods?.any { it.name == "getPskey" && it.parameterCount == 2 })
-        o.put("hasGetPskeySync", mgrCls?.declaredMethods?.any { it.name == "getPskeySync" })
-        o.put("callbackIface", getPskeyMethod?.parameterTypes?.getOrNull(1)?.name ?: JSONObject.NULL)
+        o.put("hasGetPskeySync", mgrCls?.methods?.any { it.name == "getPskeySync" })
 
-        val syncRes = runCatching {
-            val m = mgrCls?.declaredMethods?.firstOrNull { it.name == "getPskeySync" }
-            m?.isAccessible = true
-            m?.invoke(svcRes.getOrNull(), arrayOf(QZONE_DOMAIN))
-        }
-        o.put("syncResult", syncRes.getOrNull()?.toString() ?: JSONObject.NULL)
-        o.put("syncErr", syncRes.exceptionOrNull()?.toString() ?: JSONObject.NULL)
+        // Path-by-path acquisition report.
+        val paths = JSONObject()
+        runCatching {
+            val mobileQQ = Class.forName("mqq.app.MobileQQ", true, cl)
+            val inst = runCatching { mobileQQ.getMethod("getMobileQQ").invoke(null) }.getOrNull()
+            val runtime = inst?.let {
+                runCatching { it.javaClass.getMethod("getRuntime").invoke(it) }.getOrNull()
+                    ?: runCatching { it.javaClass.getMethod("peekAppRuntime").invoke(it) }.getOrNull()
+            }
+            paths.put("runtime", runtime?.javaClass?.name ?: "null")
+            val m = runtime?.javaClass?.methods?.firstOrNull {
+                it.name == "getRuntimeService" && it.parameterCount == 2 && it.parameterTypes[0] == Class::class.java
+            }
+            paths.put("hasGetRuntimeService", m != null)
+            if (m != null && mgrCls != null) {
+                val r = runCatching { m.invoke(runtime, mgrCls, "") }
+                paths.put("getRuntimeService_ok", r.getOrNull() != null)
+                paths.put("getRuntimeService_err", r.exceptionOrNull()?.let { rootCause(it) } ?: JSONObject.NULL)
+            }
+        }.onFailure { paths.put("runtime_probe_err", rootCause(it)) }
+        runCatching {
+            val api = Class.forName(QROUTE, true, cl).getMethod("api", Class::class.java)
+            val r = runCatching { api.invoke(null, mgrCls) }
+            paths.put("qroute_ok", r.getOrNull() != null)
+            paths.put("qroute_err", r.exceptionOrNull()?.let { rootCause(it) } ?: JSONObject.NULL)
+        }.onFailure { paths.put("qroute_probe_err", rootCause(it)) }
+        o.put("paths", paths)
 
+        // Now actually acquire via the multi-path helper and try the async getPskey.
+        val svc = mgrCls?.let { acquirePskeyManager(cl, it) }
+        o.put("acquiredSvc", svc?.javaClass?.name ?: "null")
         val before = pSkey.length
-        val ok = fetchViaPskeyService()
+        val ok = resolvePskeyService(cl) && fetchViaPskeyService()
         o.put("asyncOk", ok)
+        o.put("callbackIface", callbackInterface?.name ?: JSONObject.NULL)
         o.put("pSkeyLenBefore", before)
         o.put("pSkeyLenAfter", pSkey.length)
         return o.toString(2)
+    }
+
+    private fun rootCause(t: Throwable?): String {
+        var cur = t
+        var depth = 0
+        val sb = StringBuilder()
+        while (cur != null && depth < 5) {
+            sb.append(cur.javaClass.name).append(": ").append(cur.message)
+            cur = cur.cause
+            if (cur != null) sb.append("  <-  ")
+            depth++
+        }
+        return sb.toString()
     }
 
     private fun resolvePskeyService(cl: ClassLoader): Boolean {
         if (pskeyService != null && getPskeyMethod != null) return true
         return runCatching {
             val mgrClass = Class.forName(IPSKEY_MANAGER, true, cl)
-            // QRoute.api(Class)  -> the live service instance (process="all" so any process OK)
-            val qroute = Class.forName(QROUTE, true, cl)
-            val apiMethod = qroute.methods.firstOrNull {
-                it.name == "api" && it.parameterCount == 1 && it.parameterTypes[0] == Class::class.java
-            } ?: return@runCatching false
 
-            val svc = apiMethod.invoke(null, mgrClass) ?: return@runCatching false
+            // IPskeyManager extends mqq.app.api.IRuntimeService, so the canonical
+            // accessor is AppRuntime.getRuntimeService(...); QRoute.api(...) is the
+            // fallback. Try both and keep whichever yields an instance.
+            val svc = acquirePskeyManager(cl, mgrClass) ?: return@runCatching false
 
             // Discover the callback interface dynamically from getPskey(String[], cb)
             val getPskey = mgrClass.methods.firstOrNull { m ->
@@ -183,12 +209,48 @@ class CookieManager(app: Application) : BaseFunction(app) {
             callbackInterface = getPskey.parameterTypes[1]
             getPskeyMethod = getPskey
             pskeyService = svc
-            Log.i("[$name] IPskeyManager resolved, callback=${callbackInterface?.name}")
+            Log.i("[$name] IPskeyManager resolved (${svc.javaClass.name}), callback=${callbackInterface?.name}")
             true
         }.getOrElse {
-            Log.w("[$name] QRoute IPskeyManager unavailable: ${it.message}")
+            Log.w("[$name] IPskeyManager unavailable: ${it.message}")
             false
         }
+    }
+
+    /** Try every known way to obtain the live IPskeyManager instance. */
+    private fun acquirePskeyManager(cl: ClassLoader, mgrClass: Class<*>): Any? {
+        // 1) AppRuntime.getRuntimeService(IPskeyManager, "" | "all")
+        runCatching {
+            val mobileQQ = Class.forName("mqq.app.MobileQQ", true, cl)
+            val inst = runCatching { mobileQQ.getMethod("getMobileQQ").invoke(null) }.getOrNull()
+                ?: runCatching {
+                    mobileQQ.getDeclaredField("sMobileQQ").apply { isAccessible = true }.get(null)
+                }.getOrNull()
+            val runtime = inst?.let {
+                runCatching { it.javaClass.getMethod("getRuntime").invoke(it) }.getOrNull()
+                    ?: runCatching { it.javaClass.getMethod("peekAppRuntime").invoke(it) }.getOrNull()
+            }
+            if (runtime != null) {
+                val m = runtime.javaClass.methods.firstOrNull {
+                    it.name == "getRuntimeService" && it.parameterCount == 2 &&
+                        it.parameterTypes[0] == Class::class.java
+                }
+                if (m != null) for (proc in arrayOf("", "all")) {
+                    val r = runCatching { m.invoke(runtime, mgrClass, proc) }.getOrNull()
+                    if (r != null) return r
+                }
+            }
+        }
+        // 2) QRoute.api(IPskeyManager)
+        runCatching {
+            val qroute = Class.forName(QROUTE, true, cl)
+            val apiMethod = qroute.methods.firstOrNull {
+                it.name == "api" && it.parameterCount == 1 && it.parameterTypes[0] == Class::class.java
+            }
+            val r = apiMethod?.invoke(null, mgrClass)
+            if (r != null) return r
+        }
+        return null
     }
 
     private fun fetchViaPskeyService(): Boolean {
