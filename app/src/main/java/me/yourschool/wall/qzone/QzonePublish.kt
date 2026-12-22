@@ -29,6 +29,8 @@ class QzonePublish(app: Application) : BaseFunction(app) {
 
     override val name = "QzonePublish"
 
+    init { startInit() }
+
     companion object {
         // Primary endpoint for publishing feed
         // ⚠ VERIFY: capture h5.qzone.qq.com requests when manually posting via mobile browser

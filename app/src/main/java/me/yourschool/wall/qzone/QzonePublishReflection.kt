@@ -33,6 +33,8 @@ class QzonePublishReflection(app: Application) : BaseFunction(app) {
     private var publishViewModelClass: Class<*>? = null
     private var publishViewModelInstance: Any? = null
 
+    init { startInit() }
+
     override fun init() {
         val classLoader = app.classLoader
 
