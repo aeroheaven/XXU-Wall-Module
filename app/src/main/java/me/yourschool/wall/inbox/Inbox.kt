@@ -59,9 +59,14 @@ object Inbox {
         kv?.encode(KEY_ITEMS, arr.toString())
     }
 
-    /** Enqueue a new submission, assigning a serial number (deduped across all). */
+    /** Enqueue a new submission, assigning a serial number (deduped across all).
+     *  Skips duplicates that share the same NT msgId (e.g. history replayed on sync). */
     fun add(sub: Submission): Submission {
         synchronized(lock) {
+            if (sub.msgId != 0L && mem.values.any { it.msgId == sub.msgId }) {
+                Log.d("[$TAG] skip duplicate msgId=${sub.msgId}")
+                return mem.values.first { it.msgId == sub.msgId }
+            }
             val usedSerials = mem.values.mapNotNull { it.serial.ifBlank { null } }.toSet()
             if (sub.serial.isBlank()) {
                 sub.serial = SerialNumber.generate(sub.category, usedSerials).full
@@ -72,6 +77,26 @@ object Inbox {
         Log.i("[$TAG] +${sub.serial} from ${sub.senderName.ifBlank { sub.senderUin }}")
         return sub
     }
+
+    /** Remove submissions whose msgId is in [ids] (recall / delete). Returns count removed. */
+    fun removeByMsgIds(ids: Collection<Long>): Int {
+        if (ids.isEmpty()) return 0
+        val set = ids.toHashSet()
+        var n = 0
+        synchronized(lock) {
+            val it = mem.entries.iterator()
+            while (it.hasNext()) {
+                val e = it.next()
+                if (e.value.msgId != 0L && set.contains(e.value.msgId)) { it.remove(); n++ }
+            }
+            if (n > 0) persist()
+        }
+        if (n > 0) Log.i("[$TAG] removed $n submission(s) by msgId (recall/delete)")
+        return n
+    }
+
+    fun hasMsgId(id: Long): Boolean =
+        id != 0L && synchronized(lock) { mem.values.any { it.msgId == id } }
 
     fun pending(): List<Submission> =
         synchronized(lock) { mem.values.filter { it.state == Submission.State.PENDING } }

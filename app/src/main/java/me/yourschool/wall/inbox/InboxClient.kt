@@ -26,9 +26,21 @@ object InboxClient {
             put("sender_uin", sub.senderUin)
             put("sender_name", sub.senderName)
             put("submitted_at", sub.submittedAtMs)
+            put("msg_id", sub.msgId)
         }
         context.contentResolver.insert(URI, cv) != null
     }.getOrElse { Log.e("[$TAG] enqueue failed", it); false }
+
+    /** QQ process removes submissions whose NT msgId was recalled/deleted. */
+    fun removeByMsgIds(context: Context, ids: Collection<Long>): Int = runCatching {
+        val ex = Bundle().apply { putString("ids", ids.joinToString(",")) }
+        context.contentResolver.call(URI, "remove_by_msgids", null, ex)?.getInt("removed", 0) ?: 0
+    }.getOrDefault(0)
+
+    fun hasMsgId(context: Context, msgId: Long): Boolean = runCatching {
+        context.contentResolver.call(URI, "has_msgid", msgId.toString(), null)
+            ?.getBoolean("has", false) ?: false
+    }.getOrDefault(false)
 
     fun listPending(context: Context): List<Submission> {
         val b = runCatching {

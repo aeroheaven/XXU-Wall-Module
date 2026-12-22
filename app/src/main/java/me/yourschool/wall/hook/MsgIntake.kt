@@ -43,6 +43,7 @@ class MsgIntake(app: Application) : BaseFunction(app) {
     private var msgService: Any? = null
     private var listenerProxy: Any? = null
     @Volatile private var selfUin: Long = 0L
+    @Volatile private var registeredAtMs: Long = 0L
 
     /** Ring buffer of recent message records (raw object + parsed summary) for /raw. */
     private val captured = ConcurrentLinkedDeque<Captured>()
@@ -50,6 +51,7 @@ class MsgIntake(app: Application) : BaseFunction(app) {
 
     companion object {
         private const val CHAT_TYPE_C2C = 1        // 1 = C2C (private) in NT kernel
+        private const val HISTORY_SKEW_MS = 60_000L // ignore messages older than (listener start - this)
         private val CMD_DONE = setOf("发布", "发", "publish", "go")
         private val CMD_CANCEL = setOf("取消", "cancel", "重写")
     }
@@ -108,6 +110,7 @@ class MsgIntake(app: Application) : BaseFunction(app) {
         addMethod.invoke(msgService, listenerProxy)
         MsgIntakeHolder.msgService = msgService
         MsgIntakeHolder.intake = this
+        registeredAtMs = System.currentTimeMillis()
         IntakeDiag.registered = true
         IntakeDiag.lastDrop = ""
 
@@ -205,25 +208,49 @@ class MsgIntake(app: Application) : BaseFunction(app) {
                     IntakeDiag.callbacks.incrementAndGet()
                     IntakeDiag.lastMethod = method.name
                     IntakeDiag.lastAt = System.currentTimeMillis()
+                    val nm = method.name
+                    if (nm.contains("Recall", true) || nm.contains("Delete", true) || nm.contains("Revoke", true)) {
+                        handleRecallDelete(args)
+                        pushDiag()
+                        return null
+                    }
                     val list = args?.firstOrNull { it is List<*> } as? List<*>
                         ?: run { pushDiag(); return null }
                     // Only treat as messages if it is onRecvMsg, or the list elements
                     // actually look like MsgRecord (have getElements()). This avoids
                     // mis-parsing onInputStatusPush / onMsgBoxChanged etc.
                     val first = list.firstOrNull()
-                    val looksLikeMsg = method.name == "onRecvMsg" ||
+                    val looksLikeMsg = nm == "onRecvMsg" ||
                         (first != null && first.javaClass.methods.any {
                             it.name == "getElements" && it.parameterCount == 0
                         })
                     if (!looksLikeMsg) { pushDiag(); return null }
                     IntakeDiag.recvCallbacks.incrementAndGet()
                     IntakeDiag.lastListSize = list.size
-                    for (m in list) parseAndEnqueue(m, method.name)
+                    for (m in list) parseAndEnqueue(m, nm)
                     pushDiag()
                 }
             }
             return null
         }
+    }
+
+    /** Recall / delete: drop matching submissions so deleted content isn't kept. */
+    private fun handleRecallDelete(args: Array<Any?>?) {
+        val ids = ArrayList<Long>()
+        args?.forEach { a ->
+            if (a is List<*>) for (e in a) when (e) {
+                is Long -> ids.add(e)
+                is Number -> ids.add(e.toLong())
+                null -> {}
+                else -> runCatching {
+                    (e.javaClass.getMethod("getMsgId").invoke(e) as? Long)?.let { ids.add(it) }
+                }
+            }
+        }
+        if (ids.isEmpty()) return
+        val removed = InboxClient.removeByMsgIds(app, ids)
+        if (removed > 0) IntakeDiag.lastDrop = "撤回/删除 msgId=$ids → 撤稿 $removed 条"
     }
 
     private fun parseAndEnqueue(msgObj: Any?, method: String) {
@@ -247,8 +274,25 @@ class MsgIntake(app: Application) : BaseFunction(app) {
             peerUid = get("getPeerUid") as? String ?: ""
             IntakeDiag.lastSender = senderUin.toString()
 
+            val msgId = asLong(get("getMsgId")) ?: 0L
+            val rawTime = asLong(get("getMsgTime")) ?: 0L
+            // NT kernel msgTime is in seconds; normalize to ms (tolerate ms too).
+            val msgMs = if (rawTime > 1_000_000_000_000L) rawTime else rawTime * 1000L
+
             if (chatType != CHAT_TYPE_C2C) { drop = "非私聊 chatType=$chatType"; return@runCatching }
             if (selfUin != 0L && senderUin == selfUin) { drop = "自己发的(self=$selfUin)"; return@runCatching }
+
+            // Ignore history replayed during startup sync: only accept messages that
+            // were sent at/after the listener registered (minus a small skew). This is
+            // why old / already-deleted messages used to flood the inbox.
+            if (registeredAtMs > 0 && msgMs > 0 && msgMs < registeredAtMs - HISTORY_SKEW_MS) {
+                drop = "历史消息(早于监听，跳过)"; return@runCatching
+            }
+            // Dedup by NT msgId so a message replayed twice isn't enqueued twice.
+            if (msgId != 0L && InboxClient.hasMsgId(app, msgId)) {
+                drop = "重复 msgId=$msgId"; return@runCatching
+            }
+
             if (!WallConfig.intakeAllowStranger && !isFriend(senderUin, senderUid)) {
                 drop = "非好友且未开允许陌生人 sender=$senderUin"; return@runCatching
             }
@@ -283,7 +327,8 @@ class MsgIntake(app: Application) : BaseFunction(app) {
                 imagePaths = pics,
                 senderUin = senderUin.toString(),
                 senderName = senderUid.ifBlank { senderUin.toString() },
-                submittedAtMs = System.currentTimeMillis()
+                submittedAtMs = System.currentTimeMillis(),
+                msgId = msgId
             )
             if (InboxClient.enqueue(app, sub)) {
                 enq = true

@@ -29,6 +29,11 @@ class ImageRenderer(private val app: Application) {
         val latch = CountDownLatch(1)
         var bitmap: Bitmap? = null
 
+        // CRITICAL: never block the main thread. We create the WebView on main
+        // (required), kick off the load, and capture the bitmap inside
+        // onPageFinished (also on main) WITHOUT waiting there. The worker thread
+        // awaits the latch. Blocking main here would ANR QQ (onPageFinished can
+        // only be dispatched on a non-blocked main thread).
         val handler = Handler(Looper.getMainLooper())
         handler.post {
             try {
@@ -39,37 +44,31 @@ class ImageRenderer(private val app: Application) {
                     View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
                 )
                 webView.layout(0, 0, WIDTH_PX, Math.max(1, webView.measuredHeight))
-
-                val pageLatch = CountDownLatch(1)
                 webView.webViewClient = object : android.webkit.WebViewClient() {
                     override fun onPageFinished(view: WebView?, url: String?) {
-                        pageLatch.countDown()
+                        try {
+                            val density = app.resources.displayMetrics.density
+                            val w = if (webView.width > 0) webView.width else WIDTH_PX
+                            val h = Math.max((webView.contentHeight * density).toInt(), 100)
+                            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                            webView.draw(Canvas(bmp))
+                            bitmap = bmp
+                        } catch (e: Exception) {
+                            Log.e("[ImageRenderer] capture failed", e)
+                        } finally {
+                            runCatching { webView.destroy() }
+                            latch.countDown()
+                        }
                     }
                 }
-
                 webView.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
-                val loaded = pageLatch.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)
-
-                val density = app.resources.displayMetrics.density
-                val w = if (webView.width > 0) webView.width else WIDTH_PX
-                val h = Math.max((webView.contentHeight * density).toInt(), 100)
-
-                if (loaded) {
-                    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                    val canvas = Canvas(bmp)
-                    webView.draw(canvas)
-                    bitmap = bmp
-                } else {
-                    Log.e("[ImageRenderer] WebView load timed out")
-                }
-                webView.destroy()
             } catch (e: Exception) {
                 Log.e("[ImageRenderer] render failed", e)
-            } finally {
                 latch.countDown()
             }
         }
 
+        // Wait on the WORKER thread, not main.
         latch.await(TIMEOUT_SECONDS + 5, TimeUnit.SECONDS)
         return bitmap
     }

@@ -40,7 +40,8 @@ class InboxProvider : ContentProvider() {
             imagePaths = images,
             senderUin = v.getAsString("sender_uin") ?: "",
             senderName = v.getAsString("sender_name") ?: "",
-            submittedAtMs = v.getAsLong("submitted_at") ?: System.currentTimeMillis()
+            submittedAtMs = v.getAsLong("submitted_at") ?: System.currentTimeMillis(),
+            msgId = v.getAsLong("msg_id") ?: 0L
         )
         Inbox.add(sub)
         return Uri.withAppendedPath(BASE_URI, sub.id)
@@ -51,11 +52,11 @@ class InboxProvider : ContentProvider() {
         selectionArgs: Array<out String>?, sortOrder: String?
     ): Cursor {
         val cols = arrayOf("id", "category", "content", "images", "sender_uin",
-            "sender_name", "submitted_at", "serial", "state")
+            "sender_name", "submitted_at", "msg_id", "serial", "state")
         val c = MatrixCursor(cols)
         for (s in Inbox.all()) {
             c.addRow(arrayOf(s.id, s.category, s.content, s.imagePaths.joinToString("|"),
-                s.senderUin, s.senderName, s.submittedAtMs, s.serial, s.state.name))
+                s.senderUin, s.senderName, s.submittedAtMs, s.msgId, s.serial, s.state.name))
         }
         return c
     }
@@ -71,6 +72,12 @@ class InboxProvider : ContentProvider() {
                 out.putBoolean("ok", true)
             }
             "remove" -> { arg?.let { Inbox.remove(it) }; out.putBoolean("ok", true) }
+            "remove_by_msgids" -> {
+                val ids = (extras?.getString("ids") ?: "")
+                    .split(",").mapNotNull { it.trim().toLongOrNull() }
+                out.putInt("removed", Inbox.removeByMsgIds(ids))
+            }
+            "has_msgid" -> out.putBoolean("has", Inbox.hasMsgId((arg ?: "0").toLongOrNull() ?: 0L))
             "count_pending" -> out.putInt("n", Inbox.countPending())
             "publish_now" -> { arg?.let { publishQueue.add(it) }; out.putBoolean("ok", true) }
             "drain_publish" -> {
