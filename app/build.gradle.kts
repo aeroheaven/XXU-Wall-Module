@@ -22,8 +22,8 @@ android {
         applicationId = "me.yourschool.wall"
         minSdk = 26
         targetSdk = 34
-        versionCode = 23
-        versionName = "0.7.16"
+        versionCode = 24
+        versionName = "0.7.17"
     }
 
     signingConfigs {

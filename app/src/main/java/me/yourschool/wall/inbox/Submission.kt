@@ -19,7 +19,7 @@ data class Submission(
     val submittedAtMs: Long,
     val msgId: Long = 0L,                 // NT kernel MsgRecord.msgId (for recall/delete + dedup)
     var serial: String = "",              // assigned on enqueue: 类别+日期+流水
-    var state: State = PENDING
+    var state: State = State.PENDING
 ) {
     enum class State { PENDING, PUBLISHED, REJECTED, FAILED }
 
