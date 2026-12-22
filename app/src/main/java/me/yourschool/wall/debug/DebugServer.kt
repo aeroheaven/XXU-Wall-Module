@@ -21,8 +21,9 @@ import java.net.Socket
 import java.net.URLDecoder
 
 /**
- * Loopback-only HTTP debug server running INSIDE the injected QQ process.
- * Binds 127.0.0.1:<WallConfig.debugPort> so nothing is exposed on the LAN/WAN.
+ * HTTP debug server running INSIDE the injected QQ process. Binds 0.0.0.0:<WallConfig.debugPort>
+ * so it is reachable both on-device (127.0.0.1) and over the LAN (device IP) for remote
+ * debugging. Turn debug_enabled off when not needed — it is exposed on the local network.
  *
  * Endpoints (all GET):
  *   /                 help
@@ -51,9 +52,12 @@ object DebugServer {
         val port = WallConfig.debugPort
         Thread({
             runCatching {
-                val addr = InetAddress.getByName("127.0.0.1")
+                // Bind wildcard so it is reachable via the device LAN IP (e.g.
+                // http://192.168.0.250:port) for remote debugging. NOTE: this exposes
+                // the debug endpoint on the local network — turn debug_enabled off when done.
+                val addr = InetAddress.getByName("0.0.0.0")
                 ServerSocket(port, 16, addr).use { server ->
-                    Log.i("[DebugServer] listening on http://127.0.0.1:$port")
+                    Log.i("[DebugServer] listening on 0.0.0.0:$port (LAN + loopback)")
                     while (!server.isClosed) {
                         val sock = runCatching { server.accept() }.getOrNull() ?: continue
                         Thread { handle(sock) }.also { it.isDaemon = true }.start()
