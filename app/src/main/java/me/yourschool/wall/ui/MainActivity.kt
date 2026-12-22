@@ -350,7 +350,7 @@ class MainActivity : AppCompatActivity() {
 
         // filter chips
         val chips = ChipGroup(this).apply {
-            isSingleSelection = true; selectionRequired = true
+            isSingleSelection = true; isSelectionRequired = true
             layoutParams = lp(14)
         }
         val defs = listOf<Pair<String, Submission.State?>>(
@@ -525,7 +525,7 @@ class MainActivity : AppCompatActivity() {
         setOnClickListener { onClick() }
     }
     private fun textBtnSmall(t: String, onClick: () -> Unit) = MaterialButton(this, null,
-        com.google.android.material.R.attr.materialButtonTextStyle).apply {
+        com.google.android.material.R.attr.borderlessButtonStyle).apply {
         text = t; setTextColor(color(R.color.wall_text_secondary))
         layoutParams = LinearLayout.LayoutParams(-2, -2)
         setOnClickListener { onClick() }
