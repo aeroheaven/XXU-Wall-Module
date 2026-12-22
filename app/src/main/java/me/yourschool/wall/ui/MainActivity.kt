@@ -139,7 +139,9 @@ class MainActivity : AppCompatActivity() {
             layoutParams = lpW(0, 1f, 0)
         }
         stats.addView(statTile("待处理投稿", pending.toString()))
-        stats.addView(statTileValue("累计入队 / 收私聊", "… / …").also { tvEnqueued = it.value }, top = true)
+        val hEnq = statTileValue("累计入队 / 收私聊", "… / …", top = true)
+        tvEnqueued = hEnq.value
+        stats.addView(hEnq.card)
         tiles.addView(stats)
         col.addView(tiles)
 
