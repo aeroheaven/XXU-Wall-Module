@@ -2,6 +2,7 @@ package me.yourschool.wall.hook
 
 import android.app.Application
 import me.yourschool.wall.util.Log
+import org.json.JSONObject
 import java.lang.reflect.InvocationHandler
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
@@ -117,6 +118,41 @@ class CookieManager(app: Application) : BaseFunction(app) {
     }
 
     // ─── Service resolution ────────────────────────────────────────────
+
+    /** Deep diagnostic of the p_skey acquisition chain, for the HTTP debug /pskey. */
+    fun diagnose(): String {
+        val cl = app.classLoader
+        val o = JSONObject()
+        o.put("uin", uin)
+        val mgrCls = runCatching { Class.forName(IPSKEY_MANAGER, true, cl) }.getOrNull()
+        o.put("ipskeyClassFound", mgrCls != null)
+
+        val svcRes = runCatching {
+            val api = Class.forName(QROUTE, true, cl).getMethod("api", Class::class.java)
+            api.invoke(null, mgrCls)
+        }
+        o.put("qrouteApiOk", svcRes.getOrNull() != null)
+        o.put("qrouteApiErr", svcRes.exceptionOrNull()?.toString() ?: JSONObject.NULL)
+
+        o.put("hasGetPskey", mgrCls?.methods?.any { it.name == "getPskey" && it.parameterCount == 2 })
+        o.put("hasGetPskeySync", mgrCls?.declaredMethods?.any { it.name == "getPskeySync" })
+        o.put("callbackIface", getPskeyMethod?.parameterTypes?.getOrNull(1)?.name ?: JSONObject.NULL)
+
+        val syncRes = runCatching {
+            val m = mgrCls?.declaredMethods?.firstOrNull { it.name == "getPskeySync" }
+            m?.isAccessible = true
+            m?.invoke(svcRes.getOrNull(), arrayOf(QZONE_DOMAIN))
+        }
+        o.put("syncResult", syncRes.getOrNull()?.toString() ?: JSONObject.NULL)
+        o.put("syncErr", syncRes.exceptionOrNull()?.toString() ?: JSONObject.NULL)
+
+        val before = pSkey.length
+        val ok = fetchViaPskeyService()
+        o.put("asyncOk", ok)
+        o.put("pSkeyLenBefore", before)
+        o.put("pSkeyLenAfter", pSkey.length)
+        return o.toString(2)
+    }
 
     private fun resolvePskeyService(cl: ClassLoader): Boolean {
         if (pskeyService != null && getPskeyMethod != null) return true

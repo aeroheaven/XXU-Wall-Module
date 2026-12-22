@@ -93,6 +93,7 @@ object DebugServer {
         "/elements" -> elements(q["i"]?.toIntOrNull() ?: 0) to "application/json; charset=utf-8"
         "/cookie" -> cookie() to "application/json; charset=utf-8"
         "/cookie/refresh" -> cookieRefresh() to "application/json; charset=utf-8"
+        "/pskey" -> cookieDiagnose() to "application/json; charset=utf-8"
         "/inbox" -> inbox() to "application/json; charset=utf-8"
         "/publish" -> publish(q) to "application/json; charset=utf-8"
         else -> """{"error":"unknown path","path":"$path"}""" to "application/json; charset=utf-8"
@@ -216,6 +217,10 @@ object DebugServer {
             put("ptKeyLen", runCatching { HookEntry.cookieManager.ptKey.length }.getOrDefault(0))
         }.toString()
     }
+
+    private fun cookieDiagnose(): String = runCatching {
+        HookEntry.cookieManager.diagnose()
+    }.getOrElse { """{"error":"${it.javaClass.simpleName}: ${it.message}"}""" }
 
     private fun inbox(): String {
         val arr = JSONArray()
